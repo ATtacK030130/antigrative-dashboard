@@ -51,7 +51,18 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   const $=id=>view.getElementById(id),text=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value;};
   let value=null,tab='overview',heatMode='day',period='day',year=null,anchor=null,selected=null,disabledModels=new Set(),lastKey='',busy=false,opener=null;
   let disposed=false,refreshMotion=null,refreshDelay=null,finishRefresh=null,accountKey=null,tipTarget=null,tipModel=null,lastScrollTop=0,activeHover=null,restoringDom=false,suppressScrollTipHide=false;
-  const scopeCache=new Map();let pendingScope=null,scopeLoading=false,scopeAnimations=[];
+  const scopeCache=new Map();let activeAccountKey=undefined,pendingScope=null,scopeLoading=false,scopeAnimations=[];
+  function resolveActiveAccount(data){
+    if(data&&Object.hasOwn(data,'activeAccountKey'))return data.activeAccountKey??null;
+    if(data?.scope==='account')return data.accountKey??null;
+    return activeAccountKey;
+  }
+  function syncScopeCache(data){
+    const nextActive=resolveActiveAccount(data);
+    if(activeAccountKey!==undefined&&nextActive!==activeAccountKey)scopeCache.clear();
+    activeAccountKey=nextActive;
+    if(data?.scope==='local'||data?.scope==='account')scopeCache.set(data.scope,data);
+  }
   function animateScopeChange(){
     for(const anim of scopeAnimations)anim.cancel();scopeAnimations=[];
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
@@ -68,7 +79,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     if(replayGuide&&signature!==guideSignature){guideDismissed=false;guideError=false;}
     guideSignature=signature;intro.hidden=guideDismissed;
     text('usage-intro-title',w('先了解你的用量统计','About your token usage','先了解您的用量統計'));
-    text('usage-intro-history',w('自动汇总本机 Antigravity 可读取的本地历史对话，再持续记录新请求（默认统计本机全部流经流量，也可切换查看当前账号）；已删除或缺失的历史可能无法补齐。','Available local conversations are imported automatically and new requests are recorded continuously (defaulting to all local Antigravity traffic, with an option to filter by the current account). Deleted or missing history may leave gaps.','自動彙總本機 Antigravity 可讀取的本機歷史對話，並持續記錄新請求（預設統計本機全部流經流量，亦可切換檢視目前帳號）；已刪除或缺失的記錄可能無法補齊。'));
+    text('usage-intro-history',w('默认按当前账号统计实时观测到的请求，避免多账号混计；可读取的本地历史对话因不含账号归属信息，自动回填至「本机全部」供统一查看，已删除或缺失的历史可能无法补齐。','Tracks observed requests per signed-in account by default to prevent cross-account mixing. Available local history lacks account ownership metadata and is imported into All local; deleted or missing history may leave gaps.','預設依目前帳號統計即時觀測到的請求，避免多帳號混計；可讀取的本機歷史對話因不含帳號歸屬資訊，自動回填至「本機全部」供統一檢視，已刪除或缺失的記錄可能無法補齊。'));
     text('usage-intro-scope',w('统计仅代表本机已记录的 Token 用量，不是账户账单；天、周、月均按 UTC+8 划分。','Totals cover usage recorded on this device, not account billing. Days, weeks and months use UTC+8.','統計僅代表本機已記錄的 Token 用量，非帳號帳單；日、週、月均按 UTC+8 劃分。'));
     text('usage-intro-storage',w('只在本地保存时间、模型和用量，不保存对话正文。删除对话不会扣除已记录的用量。','Only times, models and usage counters are saved locally, never conversation text. Deleting a chat does not subtract usage already recorded.','僅於本機儲存時間、模型與用量，不儲存對話內文。刪除對話不會扣減已記錄的用量。'));
     text('usage-intro-done',guideSaving?w('保存中…','Saving…','儲存中…'):w('知道了','Got it','我知道了'));
@@ -569,7 +580,8 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
         option.addEventListener('click',()=>{year=String(y);syncYear();closeYear();renderHeat();});return option;}));$('year').dataset.years=years.join(',');
     }
     syncYear();
-    text('coverage',w(`已记录 ${full(value.requests)} 次请求${value.firstDate?' · 始于 '+value.firstDate:''}`,`${full(value.requests)} requests recorded${value.firstDate?' · since '+value.firstDate:''}`,`已記錄 ${full(value.requests)} 次請求${value.firstDate?' · 起始於 '+value.firstDate:''}`));
+    const unattributed=value.scope==='account'&&Number.isSafeInteger(value.unattributedRequests)&&value.unattributedRequests>0?' · '+w(`另有 ${full(value.unattributedRequests)} 次未归属历史在「本机全部」`,`${full(value.unattributedRequests)} unattributed in All local`,`另有 ${full(value.unattributedRequests)} 次未歸屬歷史在「本機全部」`):'';
+    text('coverage',w(`已记录 ${full(value.requests)} 次请求${value.firstDate?' · 始于 '+value.firstDate:''}`,`${full(value.requests)} requests recorded${value.firstDate?' · since '+value.firstDate:''}`,`已記錄 ${full(value.requests)} 次請求${value.firstDate?' · 起始於 '+value.firstDate:''}`)+unattributed);
     text('timezone',value.timeZone+' · '+(value.syncing||value.retryingConversations>0?w('正在同步历史…','Syncing history…','正在同步歷程記錄…'):w('本地统计','Local usage','本機統計')));
     const alerts=[];if(value.unknownRequests)alerts.push(w(`${value.unknownRequests} 次请求日期未知，共 ${compact(value.unknownTokens)} Token`,`${value.unknownRequests} undated requests · ${compact(value.unknownTokens)} tokens`,`${value.unknownRequests} 次請求日期未知，共 ${compact(value.unknownTokens)} Token`));
     const confirmedMissing=value.confirmedMissingConversations??(value.syncing?0:value.missingConversations);
@@ -587,7 +599,9 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     if(!next||next===currentScope)return;
     pendingScope=next;
     const cached=scopeCache.get(next);
-    if(cached){
+    const cachedAccount=cached?(Object.hasOwn(cached,'activeAccountKey')?(cached.activeAccountKey??null):(cached.scope==='account'?(cached.accountKey??null):activeAccountKey)):null;
+    const cacheValid=Boolean(cached&&(activeAccountKey===undefined||cachedAccount===activeAccountKey));
+    if(cacheValid){
       if(accountKey&&accountKey!==cached.accountKey){selected=null;disabledModels.clear();year=cached.today.slice(0,4);anchor=cached.today;}
       accountKey=cached.accountKey;value=cached;scopeLoading=false;delete page.dataset.scopeLoading;lastKey=contentKey(cached);render();animateScopeChange();
     }else{
@@ -699,14 +713,14 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   return {
     open(data,trigger){
       if(!data||disposed)return;
-      if(data.scope==='local'||data.scope==='account')scopeCache.set(data.scope,data);
+      syncScopeCache(data);
       pendingScope=null;scopeLoading=false;delete page.dataset.scopeLoading;
       accountKey=data.accountKey;value=data;opener=trigger;year||=data.today.slice(0,4);anchor||=data.today;lastKey=contentKey(data);clearHover();lastScrollTop=0;$('page-body').scrollTop=0;render();present();
     },
     update(data){
       if(disposed)return;
-      if(!data){if(!value)return;value=null;lastKey='';if(dialog.open)render();return;}
-      if(data.scope==='local'||data.scope==='account')scopeCache.set(data.scope,data);
+      if(!data){scopeCache.clear();activeAccountKey=undefined;if(!value)return;value=null;lastKey='';if(dialog.open)render();return;}
+      syncScopeCache(data);
       if(pendingScope){
         if(data.scope!==pendingScope)return;
         const wasLoading=scopeLoading;

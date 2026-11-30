@@ -7,7 +7,7 @@
 Token throughput, cache hits and context usage in the model selector row. Hover over context for pace forecasts, window usage and five-hour / weekly quotas too.<br>
 Keep the summary visible. Hover for the details.
 
-[![Version 0.9.19](https://img.shields.io/badge/version-0.9.19-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.9.20](https://img.shields.io/badge/version-0.9.20-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.34.0](https://img.shields.io/badge/Antigravity-2.34.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
@@ -16,7 +16,7 @@ Keep the summary visible. Hover for the details.
 
 </div>
 
-**v0.9.19:** Fixes weekly full-quota token reference skew after global quota resets and across **All local** multi-account views by converting cost-space `estimatedFullUsd` via the active window's own rate (and post-anchor rate on mid-cycle resets) consistently across the strip, side panel, and Usage dashboard (#26); fixes macOS standalone **Antigravity IDE 2.8.0+** process ownership detection for unquoted `Antigravity IDE.app/Contents/MacOS/Electron` paths and bundled `agy --hub` (#28). [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.19) · [Compatibility](COMPATIBILITY.md).
+**v0.9.20:** Overhauls multi-account usage isolation and historical backfill attribution—defaulting to **Current account**, routing unowned local history into **All local**, reconciling legacy pre-v0.9.16 cross-account duplicates, adding cross-account filtering to background disk ingestion, and tightening in-process account-switch detection and UI cache invalidation; fixes false `midCycleReset` triggers and weekly quota token skew caused by 0.5%–0.9% upstream quota jitter, with automatic self-healing for polluted v0.9.17–v0.9.19 calibration files and small-sample rate smoothing (#29). [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.20) · [Compatibility](COMPATIBILITY.md).
 
 ## Preview
 
@@ -70,7 +70,7 @@ Keep the summary visible. Hover for the details.
 ## Antigravity IDE
 
 **v0.7.0** adds a separate VSIX for Google's own standalone IDE. Download
-`antigrative-dashboard-ide-0.9.19.vsix` from the release and choose **Install from VSIX…**
+`antigrative-dashboard-ide-0.9.20.vsix` from the release and choose **Install from VSIX…**
 in the IDE's Extensions view. No desktop App installation is required.
 
 Fully quit the IDE, then start it with

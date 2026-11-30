@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.20 — 2026-11-30
+
+- Overhaul multi-account usage isolation and historical backfill attribution so accounts no longer mix statistics:
+  - Route unowned historical backfill records (`DesktopUsage.runSync()` → `ingestBackfill()` in `sidecars/panel/usage.mjs`) and pre-existing historical turns beyond `liveAttributionGraceMs` (`15m` startup / `30s` account switch) into `LOCAL_SCOPE` (**All local**) instead of attributing them to whichever account signs in first, while guarding `runSync()` against racing active `ingestLive` and delegated subagent collections.
+  - Default `usageScope` to `'account'` (**Current account**) when no explicit preference has been saved (`compat/i18n.cjs`, `sidecars/panel/main.mjs`, `ide/main.mjs`), and show an unattributed-history footer hint when historical records exist in **All local** (`compat/usage-ui.cjs`).
+  - Reconcile legacy pre-v0.9.16 cross-account duplicate records in `sidecars/panel/usage-index.mjs` (schema v3): automatically exclude `request_id`s duplicated across multiple authenticated buckets from single-account summaries and quota windows while keeping one deduplicated copy in **All local**.
+  - Add cross-account ownership filtering and SQLite index serialization (`_indexQueue` / `diskIndexPending`) to large-conversation background ingestion (`DesktopUsage.ingestDisk()` / `sidecars/panel/usage-disk-worker.mjs`).
+  - Shorten in-process account-switch detection (`MetricsStore.refreshIdentity()` with 5s TTL in `sidecars/panel/store.mjs`, awaited on `usageOnly` scope switches with PID-restart fallback in `sidecars/panel/main.mjs` and `ide/main.mjs`) and invalidate all `scopeCache` entries on `activeAccountKey` changes (`compat/usage-ui.cjs`, `compat/inline-widget.cjs`).
+- Fix false mid-cycle quota reset triggers and weekly full-capacity token distortion caused by 0.5%–0.9% upstream quota jitter (#29):
+  - Raise `MID_CYCLE_BOUNCE_DELTA` from `0.005` (0.5%) to `0.03` (3%) with two-reading `pendingBounce` confirmation (`MID_CYCLE_REVERT_TOLERANCE = 0.01`) in `sidecars/panel/quota-estimator.mjs`, preventing 1%-level API truncation oscillation and single-response cached glitches from wiping cycle samples.
+  - Self-heal legacy unverified v0.9.17–v0.9.19 `midCycleReset: true` entries in `quota-calibration-v1.json` on load when pre-anchor cost/used ratios prove no genuine top-up occurred, while preserving authentic global resets and mid-cycle top-ups.
+  - Smooth USD-to-token conversion rates (`windowRate`) with a quadratic ramp from whole-cycle rate to post-anchor rate during small post-reset spans (`< 10%` weekly / `< 12%` 5h) unless a major model-tier rate shift (`< 0.65x` or `> 1.55x`, `>= 5` requests) occurs, and harden sampling/Theil-Sen pair thresholds (`SAMPLE_MIN_STEP = 0.005`, `slopeMinPairDu = 0.01`).
+
 ## 0.9.19 — 2026-11-26
 
 - Fix weekly quota full-capacity token estimates diverging from active cycle usage and used fraction after official global quota resets or across local multi-account views (#26, regression from #21):
