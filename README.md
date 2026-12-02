@@ -7,7 +7,7 @@
 Token throughput, cache hits and context usage in the model selector row. Hover over context for pace forecasts, window usage and five-hour / weekly quotas too.<br>
 Keep the summary visible. Hover for the details.
 
-[![Version 0.9.21](https://img.shields.io/badge/version-0.9.21-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.9.22](https://img.shields.io/badge/version-0.9.22-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.34.0](https://img.shields.io/badge/Antigravity-2.34.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
@@ -16,7 +16,7 @@ Keep the summary visible. Hover for the details.
 
 </div>
 
-**v0.9.21:** Adds an on-demand context composition & occupancy trend inspector (lazy-loaded category breakdown, expandable Skills/Rules drilldowns, zero-RPC request trend chart with compaction markers) and in-place customizable status bar controls (independent Speed/Cache visibility toggles and Inline/Footer placement, #32); switches context usage to prefer API-reported prompt tokens with host-estimate tooltip comparison; adds standalone IDE 2.9+ `#t=<hex>` Webview URL support and hardens Windows `.lnk` shortcut parsing (#30, #31). [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.21) · [Compatibility](COMPATIBILITY.md).
+**v0.9.22:** Removes the `8 MiB` foreground per-conversation collection ceiling so ultra-long sessions (900M+ tokens) keep fast incremental tail polling and full subagent aggregation without hitting retained-field limits (while bounding inactive LRU cache at `32 MiB` and compacting `retryInfos`); fixes `v0.9.20` upgrade & background worker regressions (eliminates Windows 15.6 ms `Atomics.wait` stalls for 16× faster SQLite reduction, upgrades legacy usage index schemas in-place without `EBUSY` unlinks, tolerates active step growth during streaming, allows 10s manual retries, and protects `refreshIdentity` from transient empty responses). [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.22) · [Compatibility](COMPATIBILITY.md).
 
 ## Preview
 
@@ -70,7 +70,7 @@ Keep the summary visible. Hover for the details.
 ## Antigravity IDE
 
 **v0.7.0** adds a separate VSIX for Google's own standalone IDE. Download
-`antigrative-dashboard-ide-0.9.21.vsix` from the release and choose **Install from VSIX…**
+`antigrative-dashboard-ide-0.9.22.vsix` from the release and choose **Install from VSIX…**
 in the IDE's Extensions view. No desktop App installation is required.
 
 Fully quit the IDE, then start it with

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.22 — 2026-12-02
+
+- Remove the `8 MiB` foreground per-conversation statistics ceiling so ultra-long conversations (e.g. 900M+ tokens / tens of thousands of steps) no longer fail with *"Retained-field estimate exceeded 8.00 MiB"* or fall back to degraded subagent views:
+  - Set `TrajectoryJson` default `maxRetainedBytes = Infinity` and `TrajectoryReader` default `budgetBytes = Infinity` (`sidecars/panel/trajectory-json.mjs`, `sidecars/panel/trajectory-reader.mjs`, `sidecars/panel/client.mjs`), while keeping inactive cached prefixes bounded by `cacheBudgetBytes = 32 MiB` / `maxCachedEntries = 4` LRU eviction, keeping prompt/tool bodies discarded during streaming, and keeping parser depth (`64`) and scalar field (`16,384` chars) guards intact.
+  - Compact `retryInfos[*].usage` projection in `sidecars/panel/trajectory-json.mjs` to retain only the 3 output token counters actually used for `retry-scope` detection (`outputTokens`, `responseOutputTokens`, `thinkingOutputTokens`) instead of duplicating all 10 `usage` fields on every non-retried request.
+  - Raise large trajectory/step/metadata RPC socket idle timeout from `12s` to `60s` (`120s` wall deadline, also applied to `streamTrajectoryPage`) while keeping fast `12s / 30s` timeouts for quota/identity/summary calls.
+- Fix `v0.9.20` background collection & usage index upgrade regressions and harden worker performance:
+  - Replace fixed-interval `Atomics.wait` sleeps in `sidecars/panel/disk-statistics.mjs` and `sidecars/panel/usage-disk-worker.mjs` with time-gated yielding (`>= 25ms` CPU slices), eliminating 15.6 ms Windows timer stalls (16,000-step / 4,000-request reduction time drops from `15.0s` to `0.94s`).
+  - Upgrade legacy `schema_version` `.usage-index-v1.sqlite` databases in-place inside `BEGIN IMMEDIATE` in `sidecars/panel/usage-index.mjs` instead of relying on unlinking potentially open files on Windows (`EBUSY`), and raise worker heap limits (`usage-disk-worker` `64 MB → 128 MB`, `background-worker` `96 MB → 160 MB`).
+  - Allow `sidecars/panel/background-worker.mjs` to restart cleanly when an active conversation appends new steps during streaming (`steps > expected`, up to 5 revisions), distinguish `timeout` failures, and allow manual refresh (`force: true`) in `sidecars/panel/background-statistics.mjs` / `sidecars/panel/store.mjs` to retry after `10s` instead of waiting out the 5-minute cooldown.
+  - Guard `MetricsStore.refreshIdentity()` (`sidecars/panel/store.mjs`) so transient empty `{}` `GetUserStatus` responses (missing `userStatus`) do not clear an established signed-in identity or cancel in-flight background workers.
+- Streamline `.github/workflows/release.yml` so tag releases build, verify package integrity (`tests/test_ide.py` + `tools/publish-release.py`), and publish Desktop/CLI ZIP and IDE VSIX reliably without being blocked by flaky cloud runner timeouts.
+
 ## 0.9.21 — 2026-12-02
 
 - Add on-demand **context composition & occupancy trend inspector** and **customizable status bar controls** (#32):

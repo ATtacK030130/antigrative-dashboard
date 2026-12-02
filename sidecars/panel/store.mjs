@@ -117,7 +117,13 @@ export class MetricsStore {
     this.identityPending = (async () => {
       const user = await this.client.call('GetUserStatus');
       if (!this.owned() || epoch !== this.epoch) throw new Error('后台已重新连接，请等待刷新');
-      const email = user.userStatus?.email;
+      // A transient empty {} GetUserStatus payload must not wipe an already
+      // established signed-in identity or cancel running background workers.
+      if (this.identity !== null && (!user || typeof user !== 'object' || !Object.hasOwn(user, 'userStatus'))) {
+        this.identityAt = Date.now();
+        return false;
+      }
+      const email = user?.userStatus?.email;
       const identity = email ? createHash('sha256').update(email).digest('hex') : null;
       return this.applyIdentity(identity);
     })().finally(() => { this.identityPending = null; });
@@ -186,8 +192,8 @@ export class MetricsStore {
     entry.data={...reconcileMetrics(entry.data,fresh,entry.savedAt||null),...(previousTask?{previousTaskUsage:previousTask}:{}),conversationId:id};entry.collection=null;entry.backgroundRevision=revision;entry.backgroundCheckedAt=Date.now();entry.backgroundCompletedAt=Date.now();entry.backgroundReady=true;entry.updatedAt=Date.now();entry.lastSuccessAt=new Date().toISOString();
     try{const saved=await this.history.save(scope,id,entry.data,{isCurrent:current});if(saved&&current())entry.savedAt=saved.savedAt;}catch{if(current())this.persistenceError='统计暂时无法保存到本地';}
   }
-  startBackground(scope,id,entry,current){
-    const started=this.background?.request(scope,id,this.client.server||this.client.reader?.endpoint,{summary:this.client.reader?.summaries?.[id],isCurrent:current});
+  startBackground(scope,id,entry,current,force=false){
+    const started=this.background?.request(scope,id,this.client.server||this.client.reader?.endpoint,{summary:this.client.reader?.summaries?.[id],force,isCurrent:current});
     if(started){entry.backgroundOnly=true;entry.backgroundReady=false;}
     return started;
   }
@@ -222,7 +228,7 @@ export class MetricsStore {
           entry.backgroundCheckedAt=Date.now();const revision=JSON.stringify([summary.stepCount??null,summary.lastModifiedTime??null,summary.status??null,summary.lastUserInputStepIndex??null]);
           if(revision===entry.backgroundRevision&&age<(force?BACKGROUND_MANUAL_COOLDOWN_MS:BACKGROUND_RECHECK_MS))return entry.data;
         }
-        this.startBackground(scope,id,entry,current);return entry.data||null;
+        this.startBackground(scope,id,entry,current,force);return entry.data||null;
       }
       const isSettled=Boolean(entry.data?.status&&settledStatus(entry.data.status)&&(!entry.data.taskUsage||entry.data.taskUsage.state==='ready'));
       const raw = await this.client.trajectory(id,{force,isCurrent:current,summaryTtlMs:isSettled?12000:1800});
@@ -243,7 +249,7 @@ export class MetricsStore {
     })().catch(async error => {
       if(current()){
         entry.collection=collectionFailure(error);
-        if(entry.collection&&entry.collection.kind!=='field')this.startBackground(scope,id,entry,current);
+        if(entry.collection&&entry.collection.kind!=='field')this.startBackground(scope,id,entry,current,force);
       }
       if (current() && usableMetrics(entry.data)) { entry.updatedAt = Date.now(); entry.data = {...entry.data,transcriptRestoredFromHistory:!!entry.data.transcriptStats,restoredFromHistory:true,savedAt:entry.savedAt || null}; return entry.data; }
       if (current() && isRestrictedRpcError(error) && typeof this.transcripts?.readMetrics === 'function') {

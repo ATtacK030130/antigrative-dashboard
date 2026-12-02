@@ -93,8 +93,8 @@ function serverFromPorts(logPorts, processes, env = null, daemonRecords = []) {
 }
 export function serverFromDiscovery(log, processes, { env = null, daemonFiles = [] } = {}) { return serverFromPorts(httpLogPorts(log),processes,env,daemonFiles); }
 export class AntigravityClient {
-  constructor({paths=platformPaths,readLog=readLogTail,logStat=stat,daemonFiles=discoverDaemonFiles,processes=discoverProcesses,probe=probeLoopbackPort,probeSocks5=probeSocks5Port,socksAgentFactory=createSocks5Agent,pidAlive=isProcessAlive,now=Date.now,onRpc=null,env=process.env}={}) {
-    this.paths=paths;this.readLog=readLog;this.logStat=logStat;this.daemonFiles=daemonFiles;this.processes=processes;this.probe=probe;this.probeSocks5=probeSocks5;this.socksAgentFactory=socksAgentFactory;this.pidAlive=pidAlive;this.now=now;this.onRpc=onRpc;this.env=env;this.reader=new TrajectoryReader(this);
+  constructor({paths=platformPaths,readLog=readLogTail,logStat=stat,daemonFiles=discoverDaemonFiles,processes=discoverProcesses,probe=probeLoopbackPort,probeSocks5=probeSocks5Port,socksAgentFactory=createSocks5Agent,pidAlive=isProcessAlive,now=Date.now,onRpc=null,env=process.env,maxRetainedBytes=Infinity}={}) {
+    this.paths=paths;this.readLog=readLog;this.logStat=logStat;this.daemonFiles=daemonFiles;this.processes=processes;this.probe=probe;this.probeSocks5=probeSocks5;this.socksAgentFactory=socksAgentFactory;this.pidAlive=pidAlive;this.now=now;this.onRpc=onRpc;this.env=env;this.maxRetainedBytes=maxRetainedBytes;this.reader=new TrajectoryReader(this);
   }
   server = null;
   verifiedServer = null;
@@ -233,14 +233,15 @@ export class AntigravityClient {
     try {
       return await new Promise((resolve, reject) => {
         const data = JSON.stringify(body);
-        const projection=['GetCascadeTrajectory','GetCascadeTrajectorySteps','GetCascadeTrajectoryGeneratorMetadata','GetAllCascadeTrajectories'].includes(method);
+        const largeStream=['GetCascadeTrajectory','GetCascadeTrajectorySteps','GetCascadeTrajectoryGeneratorMetadata'].includes(method);
+        const projection=largeStream||method==='GetAllCascadeTrajectories';
         const started=this.now();
         const socksAgent = validPort(server.socksPort) ? this.socksAgentFactory(server.socksPort, { timeoutMs: 12000 }) : null;
         // A rejected stream destroys its socket. Do not leave that socket in
         // the shared agent where an immediate quota refresh could reuse it.
         const req = request({ hostname: '127.0.0.1', port: server.port, method: 'POST', path: SERVICE + method, ...(socksAgent?{agent:socksAgent}:projection?{agent:false}:{}),
           headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': server.csrf, 'Content-Length': Buffer.byteLength(data) } }, res => {
-          const projected=projection?new TrajectoryJson():null;
+          const projected=projection?new TrajectoryJson({maxRetainedBytes:this.maxRetainedBytes}):null;
           let text = '',bytes=0,failed=false;
           // Parsing can fail after the request has finished sending. Destroying
           // that request does not always emit another request error, and the
@@ -270,9 +271,9 @@ export class AntigravityClient {
           });
         });
         req.on('error', reject);
-        req.setTimeout(12000, () => req.destroy(new Error('Antigravity 本地接口超时')));
+        req.setTimeout(largeStream?60000:12000, () => req.destroy(new Error('Antigravity 本地接口超时')));
         // Bound wall time as well as idle time for slow large streams.
-        const deadline=setTimeout(()=>req.destroy(new Error('Antigravity 本地接口超时')),30000);deadline.unref();
+        const deadline=setTimeout(()=>req.destroy(new Error('Antigravity 本地接口超时')),largeStream?120000:30000);deadline.unref();
         req.once('close',()=>{clearTimeout(deadline);socksAgent?.destroy();});
         req.end(data);
       });
@@ -327,7 +328,7 @@ export class AntigravityClient {
       res=await new Promise((resolve,reject)=>{
         req=request({hostname:'127.0.0.1',port:server.port,method:'POST',path:SERVICE+method,agent:socksAgent||false,
           headers:{'Content-Type':'application/json','Connect-Protocol-Version':'1','x-codeium-csrf-token':server.csrf,'Content-Length':Buffer.byteLength(input)}},resolve);
-        req.on('error',error=>{streamError||=error;rejectAbort(streamError);reject(error);});req.setTimeout(12000,()=>abort(timeout()));
+        req.on('error',error=>{streamError||=error;rejectAbort(streamError);reject(error);});req.setTimeout(Math.min(60000,wallMs),()=>abort(timeout()));
         deadline=setTimeout(()=>abort(timeout()),wallMs);deadline.unref();
         watch=setInterval(()=>{if(isCurrent()!==true)abort(Error('Statistics stream cancelled'));},250);watch.unref();req.end(input);
       });

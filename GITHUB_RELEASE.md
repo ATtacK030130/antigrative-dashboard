@@ -1,24 +1,23 @@
-# Antigrative Dashboard v0.9.21
+# Antigrative Dashboard v0.9.22
 
-Lightweight on-demand context composition & occupancy trend inspector, customizable status bar visibility/placement (#32), accurate API-reported context usage, and IDE 2.9+ / Windows `.lnk` compatibility fixes (#30, #31):
-
-### Added
-- **On-demand context composition & occupancy trend inspector (#32):**
-  - Click **Inspect ›** in the context card (or the collapsible section in the native sidecar panel) to open a two-column inspector (`compat/context-ui.cjs`) showing per-category context breakdown (`Messages`, `System tools`, `System prompt`, `MCP tools`, `Skills`, `Rules`, `Subagents`, `Plugins`, `Other`, `Free space`), expandable `GetTokenBase` item drilldowns, and a zero-RPC per-request occupancy trend SVG chart with compaction markers (`sidecars/panel/composition.mjs`, `sidecars/panel/history.mjs`).
-  - Zero idle polling overhead: host composition (`StreamAgentStateUpdates` + `GetTokenBase`) is fetched lazily only when opened or manually refreshed, streams large 20+ MB conversation frames within `<= 256 KiB` retained memory (`sidecars/panel/client.mjs`), upgrades the context card's 4px bar into a segmented bar once loaded, and collapses quietly to the single-column trend view if host breakdown data is unavailable.
-- **Customizable status bar visibility & placement (#32):**
-  - Replaced the fixed Full / Minimal toggle with an in-place single-row settings morph (`⚙`, `+0px` card height) in the context card footer (`compat/inline-widget.cjs`, `compat/preferences.mjs`): independently show/hide **Speed** and **Cache** (`barHidden`, always keeping the context ring reachable) and switch placement between **Inline** (beside the model selector) and **Footer** (dedicated row below the composer actions in main Desktop conversations, falling back cleanly to inline in subagent/narrow/IDE views). Existing `stripMode: 'minimal'` settings migrate automatically.
+Eliminates the `8 MiB` foreground collection limit for ultra-long conversations and fixes `v0.9.20` upgrade / background worker regressions:
 
 ### Fixed & Improved
-- **API-reported context usage numerator:** Context occupancy now prefers API-reported prompt tokens (`usage.inputTokens + cacheReadTokens + cacheWriteTokens`) against the host's `maxContextTokens` denominator, falling back to `estimatedTokensUsed` while requests are in flight or when usage counters are absent/zero, while keeping the host estimate available in tooltips (`sidecars/panel/context.mjs`, `sidecars/panel/metrics.mjs`).
-- **Standalone Antigravity IDE 2.9+ `#t=<hex>` Webview fragment support (#30, #31):** Accepted official IDE 2.9+ bootstrap token fragments (`#t=<16..128 hex>`) in both full URLs and split CDP `frame.url` + `frame.urlFragment` frames while rejecting untrusted hashes (`ide/webview-targets.mjs`, `compat/runtime-ui.mjs`).
-- **Windows `.lnk` shortcut target resolution (#30, #31):** Joined `LocalBasePath` + `CommonPathSuffix` (UTF-16LE / ANSI), added `EnvironmentVariableDataBlock` (`0xA0000001`) fallback, and matched relative paths when `LinkInfo` is absent in both `compat/launch-config.mjs` and `compat/launch_config.py`.
+- **Removed the `8 MiB` foreground per-conversation limit (`sidecars/panel/trajectory-json.mjs`, `sidecars/panel/trajectory-reader.mjs`, `sidecars/panel/client.mjs`):**
+  - Active conversations (including 900M+ / multi-billion-token sessions) now read directly in foreground without tripping the legacy `8.00 MiB` retained-fields wall, preserving 2-second incremental tail polling and full subagent aggregation.
+  - Inactive cached conversation prefixes remain bounded by a `32 MiB` LRU cache (`maxCachedEntries = 4`), prompt/tool bodies remain discarded during streaming, and `retryInfos[*].usage` now projects only the 3 output token counters needed for retry-scope classification.
+  - Large trajectory/step/metadata RPCs now allow a `60s` socket idle timeout (`120s` wall deadline) instead of timing out at `12s` on massive responses.
+- **Fixed `v0.9.20` upgrade & background worker regressions (`sidecars/panel/disk-statistics.mjs`, `sidecars/panel/usage-disk-worker.mjs`, `sidecars/panel/usage-index.mjs`, `sidecars/panel/background-worker.mjs`, `sidecars/panel/background-statistics.mjs`, `sidecars/panel/store.mjs`):**
+  - Replaced high-frequency `Atomics.wait` yields with `25ms` time-gated yields, eliminating Windows 15.6 ms timer-tick stalls (cutting 16k-step / 4k-request SQLite reduction from `15.0s` to `0.94s`).
+  - Upgraded legacy `schema_version` `.usage-index-v1.sqlite` databases in-place inside SQLite transactions (avoiding Windows `EBUSY` unlink failures when upgrading from `v0.9.15` or earlier) and raised worker heap budgets (`usage-disk-worker` `128 MB`, `background-worker` `160 MB`).
+  - Handled active conversation growth during background step streaming (`steps > expected`) via clean revision restarts instead of immediate aborts, allowed manual refresh to bypass the 5-minute cooldown after `10s`, and prevented transient empty `{}` `GetUserStatus` replies from wiping signed-in identity or cancelling running workers.
+- **Streamlined release workflow (`.github/workflows/release.yml`):** Release tags now run directly on `ubuntu-latest` with version consistency, ZIP/VSIX packaging, and `test_ide.py` / checksum integrity verification so releases are no longer blocked by slow or flaky cloud runners.
 
 ## Install or update
 
-- **Desktop App:** Download `antigrative-dashboard-0.9.21.zip`, extract it, and run `python manage.py install` (`python3` on Linux/macOS), then fully quit and reopen Antigravity from your shortcut / `Antigravity (Dashboard).app` (or run `python3 manage.py launch --restart`). Existing `v0.9.1+` installations can also update in-app via **⋯ → Check for updates**, then restart Antigravity once.
-- **Standalone IDE:** Download `antigrative-dashboard-ide-0.9.21.vsix` and choose **Install from VSIX…** in the IDE extensions view, then fully quit and reopen the IDE.
-- **CLI:** Extract `antigrative-dashboard-0.9.21.zip` and rerun `python manage.py install-cli` (`python3` on Linux/macOS), including any previously chosen `--language` or `--node` options.
+- **Desktop App:** Download `antigrative-dashboard-0.9.22.zip`, extract it, and run `python manage.py install` (`python3` on Linux/macOS), then fully quit and reopen Antigravity from your shortcut / `Antigravity (Dashboard).app` (or run `python3 manage.py launch --restart`). Existing `v0.9.1+` installations can also update in-app via **⋯ → Check for updates**, then restart Antigravity once.
+- **Standalone IDE:** Download `antigrative-dashboard-ide-0.9.22.vsix` and choose **Install from VSIX…** in the IDE extensions view, then fully quit and reopen the IDE.
+- **CLI:** Extract `antigrative-dashboard-0.9.22.zip` and rerun `python manage.py install-cli` (`python3` on Linux/macOS), including any previously chosen `--language` or `--node` options.
 
 Existing statistics, preferences and IDE extension storage are retained. SHA-256 checksum files accompany both packages.
 

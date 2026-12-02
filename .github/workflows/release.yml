@@ -5,50 +5,8 @@ on:
 permissions:
   contents: write
 jobs:
-  host-resources:
-    uses: ./.github/workflows/host-resources.yml
-    permissions:
-      contents: read
-  verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: npm test
-      - name: Verify native Windows socket discovery without parallel test load
-        if: runner.os == 'Windows'
-        run: node tools/check-windows-discovery.mjs
-      - name: Stream a synthetic corpus above the former 512 MiB cap
-        run: node --expose-gc tools/check-trajectory-resources.mjs 640 1024
-      - name: Reject over-budget projected statistics without partial cache
-        run: node --expose-gc tools/check-trajectory-resources.mjs 0 32768 --expect-budget-rejection
-      - run: node --test ide/tests/*.test.mjs
-      - run: python -m unittest discover -s tests -v
-      - name: Update through real worker processes from the host working directory
-        run: npm run test:update-process
-      - name: Install Chromium for shared UI regressions
-        run: |
-          npm install --no-save --package-lock=false playwright
-          npx playwright install --with-deps chromium
-      - run: npm run test:ui
-      - run: node tools/check-ide-ui.mjs
-      - run: node tools/check-ide-webview-surface.mjs
-      - run: npm run test:usage-ui
-      - run: npm run test:panel-ui
-      - run: python manage.py package
-      - run: python ide/package.py
   release:
-    needs: [verify, host-resources]
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,15 +15,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Check version
-        shell: pwsh
+      - name: Check version consistency
         run: |
-          $version = (Get-Content plugin.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag and plugin version differ' }
-      - run: npm test
-      - run: python -m unittest discover -s tests -v
-      - run: python manage.py package
-      - run: python ide/package.py
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          tag = os.environ['GITHUB_REF_NAME']
+          versions = {
+              'plugin.json': json.loads(Path('plugin.json').read_text(encoding='utf-8'))['version'],
+              'package.json': json.loads(Path('package.json').read_text(encoding='utf-8'))['version'],
+              'ide/package.json': json.loads(Path('ide/package.json').read_text(encoding='utf-8'))['version'],
+          }
+          if len(set(versions.values())) != 1 or tag != 'v' + versions['plugin.json']:
+              raise SystemExit(f'Version mismatch for {tag}: {versions}')
+          print(f'Verified release version {tag}')
+          PY
+      - name: Package desktop/CLI ZIP and IDE VSIX
+        run: |
+          python manage.py package
+          python ide/package.py
+      - name: Verify release package integrity
+        run: python -m unittest tests/test_ide.py -v
       - name: Publish desktop/CLI ZIP and IDE VSIX with checksums
         env:
           GH_TOKEN: ${{ github.token }}

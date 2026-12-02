@@ -168,7 +168,15 @@ function ensureSchema(db,timeZone){
       throw e;
     }
   }else if(version&&version!==SCHEMA_VERSION){
-    throw Error('USAGE_INDEX_SCHEMA_MISMATCH');
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      db.exec('DELETE FROM source_rows; DELETE FROM source_files; DELETE FROM scope_summary_cache;');
+      setMeta.run('schema_version',SCHEMA_VERSION);
+      db.exec('COMMIT');
+    }catch(e){
+      try{db.exec('ROLLBACK');}catch{}
+      throw e;
+    }
   }else if(!version){
     setMeta.run('schema_version',SCHEMA_VERSION);
   }

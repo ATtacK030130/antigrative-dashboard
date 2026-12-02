@@ -24,7 +24,7 @@ test('oversized conversation automatically completes without manual refresh whil
   assert.equal(method,'GetCascadeTrajectorySteps');const n=body.cascadeId===big?count:1;if(n===count)bigReads++;else smallReads++;
   res.write('{"steps":[');for(let i=body.stepOffset;i<n;i++){if(res.destroyed||closed)return;const item={type:n===count?'RUN_COMMAND_'+('x'.repeat(600)):'PLANNER_RESPONSE',metadata:{createdAt:'2026-10-30T00:00:00Z'}};if(!res.write((i>body.stepOffset?',':'')+JSON.stringify(item)))await new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});if(i%128===0)await yieldLoop();}res.end(']}');
  }catch(error){if(!res.destroyed)res.destroy(error);}});server.listen(0,'127.0.0.1');await once(server,'listening');
- const endpoint={pid:1,port:server.address().port,csrf:'fixture'},client=new AntigravityClient();client.server=endpoint;client.discover=async()=>endpoint;
+ const endpoint={pid:1,port:server.address().port,csrf:'fixture'},client=new AntigravityClient({maxRetainedBytes:8*1024*1024});client.reader.budgetBytes=8*1024*1024;client.server=endpoint;client.discover=async()=>endpoint;
  const history=new SessionHistory(join(dir,'history-v1')),ledger=new UsageLedger(join(dir,'usage-v1'));
  const store=new MetricsStore(client,{history,transcripts:null}),usage=new DesktopUsage(store,ledger,{owns:()=>true});
  store.onTrajectory=(scope,id,raw,options)=>usage.ingestLive(scope,id,raw,options);store.onBackgroundResult=(scope,id,db,options)=>usage.ingestDisk(scope,id,db,options);

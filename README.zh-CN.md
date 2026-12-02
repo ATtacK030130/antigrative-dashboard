@@ -7,7 +7,7 @@
 模型选择旁只显示生成速率、缓存和上下文占用；悬停上下文，一并查看消耗预测、周期用量与 5 小时 / 周额度详情。<br>
 缩略信息常驻；鼠标悬停，才展开详细统计。
 
-[![Version 0.9.21](https://img.shields.io/badge/version-0.9.21-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.9.22](https://img.shields.io/badge/version-0.9.22-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.34.0](https://img.shields.io/badge/Antigravity-2.34.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
@@ -16,7 +16,7 @@
 
 </div>
 
-**v0.9.21：** 新增按需加载的上下文构成与占用趋势检查器（分类占比、可展开 Skills/Rules 逐项明细、零额外 RPC 请求级占用趋势与压缩节点）以及卡片底栏原地变形的状态条自定义开关（独立显隐速度/缓存芯片、支持行内/底行布局切换，#32）；上下文占用分子改为优先取 API 实报 Prompt Token 并在悬停提示保留宿主预估对照；适配独立 Antigravity IDE 2.9+ 的 `#t=<hex>` Webview URL 片段并修复 Windows `.lnk` 快捷方式路径解析（#30、#31）。[发布说明](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.21) · [兼容性](COMPATIBILITY.md)。
+**v0.9.22：** 彻底取消超长对话的 `8 MiB` 前台采集硬上限（保留非活跃会话 `32 MiB` LRU 淘汰与 `retryInfos` 精简），9 亿+ Token 超长会话也能直接前台增量读取并保留完整子代理汇总；修复 `v0.9.20` 升级与后台 Worker 回归（消除 Windows 下 `Atomics.wait` 15s 空转使 SQLite 归约提速 16 倍、旧版用量索引事务内就地升级避开 `EBUSY`、容忍活跃会话增步与手动刷新 10s 重试、防止 `GetUserStatus` 瞬态空包误清身份），并精简发版门禁。[发布说明](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.22) · [兼容性](COMPATIBILITY.md)。
 
 ## 看看效果
 
@@ -66,7 +66,7 @@
 ## Antigravity IDE
 
 **v0.7.0** 新增反重力自己的独立 IDE 适配。下载发布页的
-`antigrative-dashboard-ide-0.9.21.vsix`，在 IDE 扩展页选择「从 VSIX 安装」。
+`antigrative-dashboard-ide-0.9.22.vsix`，在 IDE 扩展页选择「从 VSIX 安装」。
 仅安装 IDE 的用户也可以使用，无需先装桌面 App。
 
 完全退出 IDE 后，使用带
