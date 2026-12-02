@@ -1,24 +1,24 @@
-# Antigrative Dashboard v0.9.20
+# Antigrative Dashboard v0.9.21
 
-Multi-account token usage isolation & historical backfill overhaul, plus weekly quota estimator jitter hardening (#29):
+Lightweight on-demand context composition & occupancy trend inspector, customizable status bar visibility/placement (#32), accurate API-reported context usage, and IDE 2.9+ / Windows `.lnk` compatibility fixes (#30, #31):
+
+### Added
+- **On-demand context composition & occupancy trend inspector (#32):**
+  - Click **Inspect ›** in the context card (or the collapsible section in the native sidecar panel) to open a two-column inspector (`compat/context-ui.cjs`) showing per-category context breakdown (`Messages`, `System tools`, `System prompt`, `MCP tools`, `Skills`, `Rules`, `Subagents`, `Plugins`, `Other`, `Free space`), expandable `GetTokenBase` item drilldowns, and a zero-RPC per-request occupancy trend SVG chart with compaction markers (`sidecars/panel/composition.mjs`, `sidecars/panel/history.mjs`).
+  - Zero idle polling overhead: host composition (`StreamAgentStateUpdates` + `GetTokenBase`) is fetched lazily only when opened or manually refreshed, streams large 20+ MB conversation frames within `<= 256 KiB` retained memory (`sidecars/panel/client.mjs`), upgrades the context card's 4px bar into a segmented bar once loaded, and collapses quietly to the single-column trend view if host breakdown data is unavailable.
+- **Customizable status bar visibility & placement (#32):**
+  - Replaced the fixed Full / Minimal toggle with an in-place single-row settings morph (`⚙`, `+0px` card height) in the context card footer (`compat/inline-widget.cjs`, `compat/preferences.mjs`): independently show/hide **Speed** and **Cache** (`barHidden`, always keeping the context ring reachable) and switch placement between **Inline** (beside the model selector) and **Footer** (dedicated row below the composer actions in main Desktop conversations, falling back cleanly to inline in subagent/narrow/IDE views). Existing `stripMode: 'minimal'` settings migrate automatically.
 
 ### Fixed & Improved
-- **Strict multi-account usage isolation & historical backfill attribution:**
-  - Historical backfill (`DesktopUsage.runSync()` → `ingestBackfill()` in `sidecars/panel/usage.mjs`) no longer assigns unowned local conversation archives to whichever account signs in first; unowned historical records (and pre-existing turns beyond `liveAttributionGraceMs`: 15m startup / 30s account switch) now route to `LOCAL_SCOPE` (**All local**), while live observed turns belong strictly to the active signed-in account.
-  - Default `usageScope` is now `'account'` (**Current account**) when no explicit preference has been saved (`compat/i18n.cjs`, `sidecars/panel/main.mjs`, `ide/main.mjs`), with a footer hint in **Current account** view when unattributed history exists in **All local** (`compat/usage-ui.cjs`).
-  - Legacy pre-v0.9.16 cross-account duplicates are reconciled automatically in `sidecars/panel/usage-index.mjs` (schema v3), excluding multi-account conflicted `request_id`s from individual account views and quota windows while keeping one deduplicated copy in **All local**.
-  - Added cross-account ownership filtering and SQLite index serialization (`_indexQueue` / `diskIndexPending`) to background large-conversation ingestion (`DesktopUsage.ingestDisk()` / `sidecars/panel/usage-disk-worker.mjs`).
-  - Added 5-second short-TTL `MetricsStore.refreshIdentity()` (`sidecars/panel/store.mjs`) to detect in-process account switches within the 60s quota cache window, awaited identity/quota sync on scope switches (`sidecars/panel/main.mjs`, `ide/main.mjs`), and cleared all UI `scopeCache` entries when `activeAccountKey` changes (`compat/usage-ui.cjs`, `compat/inline-widget.cjs`).
-- **Weekly quota full-capacity estimator jitter hardening (#29):**
-  - Raised `MID_CYCLE_BOUNCE_DELTA` from `0.005` (0.5%) to `0.03` (3%) with two-reading `pendingBounce` confirmation (`MID_CYCLE_REVERT_TOLERANCE = 0.01`) in `sidecars/panel/quota-estimator.mjs`, preventing 0.5%–0.9% upstream truncation oscillation and single-poll glitches from falsely resetting cycle samples.
-  - Added automatic startup self-healing for legacy unverified v0.9.17–v0.9.19 `midCycleReset: true` entries in `quota-calibration-v1.json` when pre-anchor cost/used ratios prove no genuine top-up occurred, while keeping genuine resets and mid-cycle top-ups intact.
-  - Protected USD-to-token conversion (`windowRate`) during small post-reset spans (`< 10%` weekly / `< 12%` 5h) with a smooth quadratic blend from whole-cycle rate to post-anchor rate (still adapting immediately on major model-tier rate shifts), and raised `SAMPLE_MIN_STEP` (`0.005`) and `slopeMinPairDu` (`0.01`).
+- **API-reported context usage numerator:** Context occupancy now prefers API-reported prompt tokens (`usage.inputTokens + cacheReadTokens + cacheWriteTokens`) against the host's `maxContextTokens` denominator, falling back to `estimatedTokensUsed` while requests are in flight or when usage counters are absent/zero, while keeping the host estimate available in tooltips (`sidecars/panel/context.mjs`, `sidecars/panel/metrics.mjs`).
+- **Standalone Antigravity IDE 2.9+ `#t=<hex>` Webview fragment support (#30, #31):** Accepted official IDE 2.9+ bootstrap token fragments (`#t=<16..128 hex>`) in both full URLs and split CDP `frame.url` + `frame.urlFragment` frames while rejecting untrusted hashes (`ide/webview-targets.mjs`, `compat/runtime-ui.mjs`).
+- **Windows `.lnk` shortcut target resolution (#30, #31):** Joined `LocalBasePath` + `CommonPathSuffix` (UTF-16LE / ANSI), added `EnvironmentVariableDataBlock` (`0xA0000001`) fallback, and matched relative paths when `LinkInfo` is absent in both `compat/launch-config.mjs` and `compat/launch_config.py`.
 
 ## Install or update
 
-- **Desktop App:** Download `antigrative-dashboard-0.9.20.zip`, extract it, and run `python manage.py install` (`python3` on Linux/macOS), then fully quit and reopen Antigravity from your shortcut / `Antigravity (Dashboard).app` (or run `python3 manage.py launch --restart`). Existing `v0.9.1+` installations can also update in-app via **⋯ → Check for updates**, then restart Antigravity once.
-- **Standalone IDE:** Download `antigrative-dashboard-ide-0.9.20.vsix` and choose **Install from VSIX…** in the IDE extensions view, then fully quit and reopen the IDE.
-- **CLI:** Extract `antigrative-dashboard-0.9.20.zip` and rerun `python manage.py install-cli` (`python3` on Linux/macOS), including any previously chosen `--language` or `--node` options.
+- **Desktop App:** Download `antigrative-dashboard-0.9.21.zip`, extract it, and run `python manage.py install` (`python3` on Linux/macOS), then fully quit and reopen Antigravity from your shortcut / `Antigravity (Dashboard).app` (or run `python3 manage.py launch --restart`). Existing `v0.9.1+` installations can also update in-app via **⋯ → Check for updates**, then restart Antigravity once.
+- **Standalone IDE:** Download `antigrative-dashboard-ide-0.9.21.vsix` and choose **Install from VSIX…** in the IDE extensions view, then fully quit and reopen the IDE.
+- **CLI:** Extract `antigrative-dashboard-0.9.21.zip` and rerun `python manage.py install-cli` (`python3` on Linux/macOS), including any previously chosen `--language` or `--node` options.
 
 Existing statistics, preferences and IDE extension storage are retained. SHA-256 checksum files accompany both packages.
 

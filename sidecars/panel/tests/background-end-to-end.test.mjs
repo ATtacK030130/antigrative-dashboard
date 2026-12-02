@@ -32,7 +32,7 @@ test('oversized conversation automatically completes without manual refresh whil
  const first=await store.snapshot({conversationId:big});assert.equal(first.collection.state,'processing');assert.equal(first.speed,null);assert.equal(first.connection,'live');
  const normal=await store.snapshot({conversationId:small});assert.equal(normal.speed.tps,50);assert.equal(normal.speed.conversationId,small);assert.equal(smallReads,1);
  let result,loops=0;await until(async()=>{loops++;result=await store.snapshot({conversationId:big});await store.refreshQuota(true);return result.collection===null&&result.speed?.steps===count;});
- assert.ok(loops>1);assert.ok(quotaCalls>2);assert.equal(result.speed.tps,50);assert.equal(result.speed.cache.hitRate,.75);assert.equal(result.speed.context.usedFraction,.5);assert.equal(result.speed.requests,2);
+ assert.ok(loops>1);assert.ok(quotaCalls>2);assert.equal(result.speed.tps,50);assert.equal(result.speed.cache.hitRate,.75);assert.equal(result.speed.context.usedFraction,.4);assert.equal(result.speed.context.estimated,false);assert.equal(result.speed.context.hostEstimatedTokens,500);assert.equal(result.speed.requests,2);
  const saved=await history.load(store.identity,big);assert.equal(saved.metrics.tps,50);assert.equal(saved.metrics.requests,2);
  await until(()=>store.background.active===null);assert.deepEqual(await readdir(join(dir,'collection-jobs')),[]);
  const files=await readdir(join(dir,'usage-v1',store.identity));assert.ok(files.some(f=>f.endsWith('.sqlite')),'Background rows are committed to disk ledger before scratch cleanup');

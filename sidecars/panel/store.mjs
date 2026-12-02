@@ -4,6 +4,7 @@ import {collectionFailure} from './collection-state.mjs';
 import { createHash } from 'node:crypto';
 import { AntigravityClient, isRestrictedRpcError } from './client.mjs';
 import { quotaMetrics, trajectoryMetrics } from './metrics.mjs';
+import { hostContextUsageMetrics, tokenBaseDrilldownMetrics, combineContextComposition } from './composition.mjs';
 import { SessionHistory, usableMetrics, reconcileMetrics, safeMetrics } from './history.mjs';
 import { TranscriptReader } from './transcript.mjs';
 import {DelegatedUsage} from './delegated-usage.mjs';
@@ -42,6 +43,7 @@ export class MetricsStore {
   summaries = [];
   summariesAt = 0;
   sessions = new Map();
+  compositionCache = new Map();
   persistenceError = null;
   usagePersistenceError = false;
   usagePersistenceFailures = new Set();
@@ -99,6 +101,7 @@ export class MetricsStore {
     this.quota = null;
     this.quotaAt = 0;
     this.sessions.clear();
+    this.compositionCache.clear();
     this.summaries = [];
     this.summariesAt = 0;
     this.clearUsagePersistenceErrors();
@@ -257,14 +260,55 @@ export class MetricsStore {
     return entry.pending;
   }
 
-  async snapshot({ conversationId, force = false, quotaRefresh = false, selectLatest = true } = {}) {
-    let connection = 'live', error = null, speed = null, sessionError = null, collection = null;
+  async contextComposition(id, { force = false, steps = null, requests = null } = {}) {
+    if (!this.owned() || !GUID.test(id)) return null;
+    id = id.toLowerCase();
+    const revisionKey = `${steps ?? ''}:${requests ?? ''}`;
+    let entry = this.compositionCache.get(id);
+    if (entry?.pending) return entry.pending;
+    if (!force && entry?.value && entry.key === revisionKey) {
+      const ttl = entry.value.available ? 15000 : 30000;
+      if (Date.now() - entry.fetchedAt < ttl) return entry.value;
+    }
+    entry ||= { key: revisionKey, value: null, fetchedAt: 0, pending: null };
+    this.compositionCache.delete(id);
+    this.compositionCache.set(id, entry);
+    while (this.compositionCache.size > 8) {
+      const oldest = this.compositionCache.keys().next().value;
+      if (oldest === id) break;
+      this.compositionCache.delete(oldest);
+    }
+    const epoch = this.epoch, identity = this.identity;
+    const current = () => this.owned() && epoch === this.epoch && identity === this.identity && this.compositionCache.get(id) === entry;
+    entry.pending = (async () => {
+      const [rawUsage, rawBase] = await Promise.all([
+        typeof this.client.streamContextWindowUsage === 'function'
+          ? this.client.streamContextWindowUsage(id).catch(() => null)
+          : Promise.resolve(null),
+        typeof this.client.getTokenBase === 'function'
+          ? this.client.getTokenBase().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (!current()) return null;
+      const hostUsage = hostContextUsageMetrics(rawUsage);
+      const drilldowns = tokenBaseDrilldownMetrics(rawBase);
+      const value = { ...combineContextComposition({ hostUsage, drilldowns }), conversationId: id };
+      entry.key = revisionKey;
+      entry.value = value;
+      entry.fetchedAt = Date.now();
+      return value;
+    })().finally(() => { entry.pending = null; });
+    return entry.pending;
+  }
+
+  async snapshot({ conversationId, force = false, quotaRefresh = false, selectLatest = true, includeComposition = false } = {}) {
+    let connection = 'live', error = null, speed = null, sessionError = null, collection = null, contextComposition = null;
     try {
       if (!this.owned()) throw new Error('后台已重新连接，请等待刷新');
       const server = await this.client.discover();
       if (!this.owned()) throw new Error('后台已重新连接，请等待刷新');
       if (server.pid !== this.serverPid) {
-        this.epoch++; this.background?.reset();this.delegated.reset();this.transcripts?.reset(); this.quota = null; this.quotaAt = 0; this.sessions.clear(); this.identity = null; this.identityAt = 0; this.summaries = []; this.summariesAt = 0; this.serverPid = server.pid;this.clearUsagePersistenceErrors();
+        this.epoch++; this.background?.reset();this.delegated.reset();this.transcripts?.reset(); this.quota = null; this.quotaAt = 0; this.sessions.clear(); this.compositionCache.clear(); this.identity = null; this.identityAt = 0; this.summaries = []; this.summariesAt = 0; this.serverPid = server.pid;this.clearUsagePersistenceErrors();
       }
       try { await this.refreshQuota(force || quotaRefresh); }
       catch (e) { connection = this.quota ? 'stale' : 'offline'; error = e.message; }
@@ -283,6 +327,17 @@ export class MetricsStore {
         catch (e) { sessionError = e.message; }
         const entry=this.sessions.get(selected.toLowerCase());
         if(entry?.collection||this.background?.state(selected.toLowerCase()))collection={...entry?.collection,...this.background?.state(selected.toLowerCase()),freshness:usableMetrics(speed)?'saved':'unavailable',lastSuccessAt:entry.lastSuccessAt||null};
+        if (GUID.test(selected)) {
+          if (includeComposition === true) {
+            contextComposition = await this.contextComposition(selected, {
+              force,
+              steps: speed?.steps ?? null,
+              requests: speed?.requests ?? null,
+            }).catch(() => null);
+          } else {
+            contextComposition = this.compositionCache.get(selected.toLowerCase())?.value || null;
+          }
+        }
       }
     } catch (e) {
       connection = this.quota ? 'stale' : 'offline'; error = e.message;
@@ -292,13 +347,16 @@ export class MetricsStore {
       const entry=this.sessions.get(conversationId.toLowerCase());
       if(entry?.collection||this.background?.state(conversationId.toLowerCase()))collection={...entry?.collection,...this.background?.state(conversationId.toLowerCase()),freshness:usableMetrics(speed)?'saved':'unavailable',lastSuccessAt:entry.lastSuccessAt||null};
     }
+    if (!contextComposition && conversationId && GUID.test(conversationId)) {
+      contextComposition = this.compositionCache.get(conversationId.toLowerCase())?.value || null;
+    }
     return {
       connection, error, sessionError, collection, serverTime: new Date().toISOString(),
       quotaUpdatedAt: this.quotaAt ? new Date(this.quotaAt).toISOString() : null,
-      groups: this.quota || [], speed, conversations: this.summaries,
+      groups: this.quota || [], speed, contextComposition, conversations: this.summaries,
       persistenceError: this.persistenceError,
       source: 'Antigravity local API',
     };
   }
-  dispose(){this.disposed=true;this.background?.dispose();this.delegated.dispose();this.transcripts?.reset();this.sessions.clear();this.epoch++;}
+  dispose(){this.disposed=true;this.background?.dispose();this.delegated.dispose();this.transcripts?.reset();this.sessions.clear();this.compositionCache.clear();this.epoch++;}
 }

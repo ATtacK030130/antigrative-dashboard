@@ -29,6 +29,8 @@ Python 3.10+ 仅用于生命周期，无 pip 依赖；后台使用宿主 Node，
 
 2026-11-01 / **v0.8.17（Issue #27）**：Windows App 与 IDE 共用本机端口发现，排除 TUN 产生的伪监听行；备用查询兼容报告中的 `State: 0`，同时验证 PID、环回／通配地址、未连接远端及有效端口，拒绝 `Bound`、`Closed` 等状态。HTTP 日志与 renderer 端口只作为补查提示，不能代替进程归属证明；最新端口缺失时，不再被其他监听端口或复用的旧端口掩盖。正常路径保留 netstat，异常路径一次批量 PowerShell 查询，沿用超时、输出上限及客户端退避。本地合成回归与真实 Windows netstat／CIM 检查通过，已安装代码成功发现 App 接口并取得 `GetUserStatus` 响应；宿主停在登录引导页，未完成登录后控件验收。报告者的 TUN `State: 0` 原始环境仍需其复测。
 
+2026-12-02 / **v0.9.21（Issue #32 上下文构成检查器与可自定义底栏 + API 实报上下文占比 + Issues #30/#31 IDE 2.9+ 与 Windows `.lnk` 修复）**：新增按需加载的上下文构成与占用趋势检查器（`compat/context-ui.cjs`、`sidecars/panel/composition.mjs`、`sidecars/panel/client.mjs`、`sidecars/panel/store.mjs`、`sidecars/panel/app.js`）：日常轮询零额外开销，点击上下文卡「查看构成 ›」或原生侧边栏展开入口时才懒拉取 `StreamAgentStateUpdates` 首帧（流式 `TrajectoryJson` 投影支持高达 `256 MiB` 线上传输帧、常驻内存 `<= 256 KiB`）与 `GetTokenBase` 明细，展示分类占比、可折叠 Skills/Rules 等逐项排行与零额外 RPC 的请求级占用趋势折线及压缩节点（持久化于 `history.mjs`），读取成功时同步将上下文卡 4px 进度条升级为分段色条，未返回时静默收束为单栏趋势视图；以卡片底栏原地变形设置条（`⚙`、`+0px`）取代旧版固定完整/极简切换，支持独立显隐速度/缓存芯片（`barHidden`，始终保留上下文圆环入口并自动迁移旧版 `stripMode: 'minimal'`）及主对话行内/底行位置切换（`barPlacement`，子代理/窄窗/IDE 自动安全回退行内）。上下文窗口占比分子改为优先取已完成请求的 API 实报 Prompt Token（`usage.inputTokens + cacheReadTokens + cacheWriteTokens`），请求中或字段缺失/为 0 时安全回退宿主 `estimatedTokensUsed` 并在悬停提示保留预估对照（`sidecars/panel/context.mjs`、`sidecars/panel/metrics.mjs`）。兼容独立 Antigravity IDE 2.9+ 的 `#t=<hex>` 引导片段（含拆分 CDP `frame.url` + `urlFragment`，`ide/webview-targets.mjs`、`compat/runtime-ui.mjs`），并修复 Windows `.lnk` 快捷方式拼接 `LocalBasePath` + `CommonPathSuffix`、`EnvironmentVariableDataBlock`（`0xA0000001`）及相对路径回退解析（`compat/launch-config.mjs`、`compat/launch_config.py`）。已在 Windows 11 本机 **Antigravity Desktop 2.37.0** 实机验收上下文构成读取、底栏定制与安装运行，并完成全量 Node、IDE、Python 生命周期、无头 Chromium UI 及 `.zip`/`.vsix` 产物完整性校验。
+
 2026-11-30 / **v0.9.20（多账号用量严格隔离与历史回填归属改造 + Issue #29 周额度防抖与估算优化）**：改造 Token 用量统计的多账号隔离与历史回填归属策略：`sidecars/panel/usage.mjs` 的 `runSync()` / `ingestBackfill()` 不再把缺乏账号归属字段的本机历史对话归入首个登录的账号目录，统一回填至 `LOCAL_SCOPE`（仅计入「本机全部」），并配合 `liveAttributionGraceMs`（启动 15m / 热切号 30s）与 `isLiveActive()` 防止旧对话打开或回填竞态误归属；`sidecars/panel/usage-index.mjs`（schema v3）自动排除 `v0.9.16` 前跨多个登录账号桶重复写入的冲突 `request_id`（单账号统计与周额度窗口均自动净化，同时在「本机全部」去重保留一份，并在弹窗底部提示未归属历史条数）；大对话后台采集 `ingestDisk()` / `usage-disk-worker.mjs` 补齐跨账号过滤并通过 `_indexQueue` / `diskIndexPending` 消除 SQLite 并发锁冲突；`sidecars/panel/store.mjs` 拆分 5s 短 TTL 的 `refreshIdentity()` 解决 60s 额度缓存期热切号漏检；`compat/usage-ui.cjs`、`compat/inline-widget.cjs` 与 `compat/i18n.cjs` 默认范围改为「当前账号」并在账号切换时清空全部 `scopeCache`。同时修复 Issue #29 常规 0.5%–0.9% 上游截断抖动反复误触发 `midCycleReset` 导致周满额估算失真的问题：`sidecars/panel/quota-estimator.mjs` 将 `MID_CYCLE_BOUNCE_DELTA` 从 `0.005` 提高至 `0.03` 并增加 `pendingBounce` 双读数确认，启动时自动自愈 `v0.9.17–v0.9.19` 已被抖动污染的本地校准记录，在真实中途重置后的小样本阶段用二次平滑权重保护 `windowRate` 换算单价（保留 Issue #26 跨档切换响应），并将 `SAMPLE_MIN_STEP` / `slopeMinPairDu` 提升至 `0.005` / `0.01`。已在 Windows 本机完成全量 Node、IDE、Python 生命周期、真实 Chromium CDP 端到端测试及 `.zip`/`.vsix` 产物完整性校验。
 
 2026-11-26 / **v0.9.19（Issues #26 / #28 周额度重置单价边界与 macOS IDE 2.8+ 进程识别修复）**：修复 Google 全局配额重置后周额度参考满额（`约 XXX 满额`）与本周期实测用量/已用比例冲突的问题（#26）：`sidecars/panel/usage.mjs` 的 `finalizeQuotaWindows()` 不再使用跨重置边界、且在「本机全部」视图下跨账号混算的 7 个自然日 `familyRate` 覆盖换算单价；`sidecars/panel/quota-estimator.mjs` 在常规周期按当前窗口自身 `observedCostUsd / observedTokens`、在周期内重置（`midCycleReset`）优先按锚点后 `effCost / effTokens` 将美元满额反推回 Token；`compat/usage-ui.cjs` 概览弹窗同步优先复用 `win.estimatedFullTokens` 并在 `weeklyQuotaSig` 补齐 `estimatedFullUsd` 与 `usedFraction`，保持状态条、侧栏与概览弹窗口径完全一致。同时修复 macOS 独立 Antigravity IDE 2.8.0+ 提示「当前调试端口不属于 Antigravity IDE」的问题（#28）：`ide/discovery.mjs` 新增未加引号空格路径解析（`commandExecutable()` / `isMacosIdeBundlePath()`），在可执行路径位严格匹配 `Antigravity IDE.app/Contents/MacOS/(Antigravity IDE|Electron)` 及包内带空格路径的 `agy --hub` / `language_server_macos_*`，同时继续排除 `Contents/Frameworks/... Helper`、桌面版 `Antigravity.app`、嵌套 `.app/` 伪造及参数注入；`compat/launch-config.mjs` 的 macOS IDE 启动器检测与 `is_running()` 同步兼容 `Contents/MacOS/Electron`。已在 Windows 本机完成 Node、IDE、Python 生命周期、真实浏览器 UI 校验及 `.zip`/`.vsix` 产物完整性检查；macOS 2.8.0 实机 GUI 验收仍待反馈确认。
@@ -68,7 +70,7 @@ Python 3.10+ 仅用于生命周期，无 pip 依赖；后台使用宿主 Node，
 
 2026-11-17 / **v0.9.1**：项目维护与 App 更新源迁移至 `ATtacK030130/antigrative-dashboard`（保留原有 IDE 扩展标识 `you-should-know-me.antigrative-dashboard-ide` 与本地数据目录）。新增像素猫 / 简约速度卡样式切换、额度消耗速率状态与重置前余量线性预测、当前额度周期实测用量参考、Token 用量「本机全部 / 当前账号」范围切换、以及跟随宿主 Appearance 字体的 `--pulse-font` / `--pulse-font-mono` 同步。已在 Windows 11 本机 **Antigravity Desktop 2.32.2** 通过宿主资源/SDK 检查与插件挂载（`v0.9.1`），并完成 Node 482/483（1 skip）、IDE 67/67、Python 95/95（1 skip）及 Edge CDP 端到端浏览器测试。
 
-专用包为 `antigrative-dashboard-ide-0.9.20.vsix`，安装入口与桌面 App 独立。
+专用包为 `antigrative-dashboard-ide-0.9.21.vsix`，安装入口与桌面 App 独立。
 Windows 11 / IDE 2.5.5（VS Code base 1.107.0）已用真实对话验证速率、缓存、上下文、重启历史恢复和窄宽布局。IDE 2.6.0 的控件挂载和真实对话数据已由用户验收；Linux/macOS 的登录后 IDE 界面仍待实机验证。
 Linux/macOS 的 IDE 进程筛选、端口归属、安装打包和 Trusted Types 浏览器 fixture 纳入 CI；登录后的 IDE GUI 仍待实机验收。
 当前仅支持默认用户 profile；私有 Preact/DOM 或 RPC 变化可能需要适配，不能保证未来 IDE 版本无需维护。
@@ -103,8 +105,8 @@ Linux/macOS：`python3 manage.py install` / `sh install.sh`。
 
 ## 上下文数值的含义
 
-最近一次 chat model 的 `chatStartMetadata.contextWindowMetadata` 中，`estimatedTokensUsed` 是宿主估计，`maxContextTokens` 是该请求容量。已用 = used/max，剩余不小于零。
-这是请求开始时的采样，非会话累计 Token，非实时流式计数。悬停卡明确注明来源、采样模型和历史恢复时间。没有容量就不显示百分比，不通过模型名称猜容量；新模型没有元数据就不沿用旧模型窗口。超过容量的估计显示真实比例并提示，进度环最大填满。压缩后允许下降。
+分母取最近一次 chat model 的 `chatStartMetadata.contextWindowMetadata.maxContextTokens`（宿主真实上限，与自动压缩参考线一致）。分子优先取该请求已完成后的 API 实报 Prompt Token（`usage.inputTokens + cacheReadTokens + cacheWriteTokens`），仅在请求尚在进行中、未返回有效输入用量或遇到空/0 异常记录时，回退到宿主请求前本地预估 `estimatedTokensUsed`；存在宿主预估值时会在悬停提示（Tooltip）中保留对照。
+这是最近单次请求的上下文窗口占用，非会话累计 Token，非实时流式计数。没有宿主容量就不显示百分比，不通过模型名称猜容量；新模型没有元数据就不沿用旧模型窗口。超过容量的值显示真实比例，进度环最大填满。压缩后允许下降。
 
 ## 更新与失败恢复
 

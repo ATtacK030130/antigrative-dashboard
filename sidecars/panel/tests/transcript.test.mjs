@@ -156,6 +156,7 @@ test('readMetrics extracts exact 2.34.0 transcript token counts without retainin
  assert.equal(metrics.source,'Antigravity transcript metadata');
  assert.equal(metrics.rounds,1);assert.equal(metrics.steps,4);assert.equal(metrics.requests,2);
  assert.equal(metrics.context.usedTokens,20000);assert.equal(metrics.context.maxTokens,null);
+ assert.equal(metrics.context.estimated,false);assert.equal(metrics.context.source,'Antigravity transcript metadata');assert.equal(metrics.context.hostEstimatedTokens,null);
  assert.equal(metrics.context.model,'gemini-4-neon-high');
  assert.equal(metrics.tokens.uncachedTokens,20000);assert.equal(metrics.tokens.cachedTokens,16000);
  assert.equal(metrics.tokens.outputTokens,1100);assert.equal(metrics.tokens.totalTokens,37100);
