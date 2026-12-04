@@ -452,6 +452,39 @@ try {
   await evalJs(`() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await waitUntil(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-inspector')?.open === false`, 'inspector closes on Escape');
 
+  // Reopen context card and verify segmented progress bar is actually visible inside #context-track (Issue #34)
+  await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.querySelector('[data-card="context"]').click()`);
+  await waitUntil(`() => !document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-card').hidden`, 'card reopens with segmented bar');
+  const segmentedTrack = await evalJs(`() => {
+    const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
+    const track = sr.getElementById('context-track');
+    const fill = sr.getElementById('context-fill');
+    const segs = sr.getElementById('context-segments');
+    const firstSeg = segs?.firstElementChild;
+    const tr = track.getBoundingClientRect();
+    const srRect = segs.getBoundingClientRect();
+    const fr = firstSeg ? firstSeg.getBoundingClientRect() : null;
+    return {
+      fillHidden: fill.hidden,
+      fillDisplay: getComputedStyle(fill).display,
+      segsHidden: segs.hidden,
+      segsDisplay: getComputedStyle(segs).display,
+      trackRect: { top: tr.top, bottom: tr.bottom, width: tr.width, height: tr.height },
+      segsRect: { top: srRect.top, bottom: srRect.bottom, width: srRect.width, height: srRect.height },
+      firstSegRect: fr ? { top: fr.top, bottom: fr.bottom, width: fr.width, height: fr.height } : null,
+    };
+  }`);
+  assert.equal(segmentedTrack.fillHidden, true, '#context-fill must be hidden when segments are shown');
+  assert.equal(segmentedTrack.fillDisplay, 'none', '#context-fill must compute to display:none so it does not push #context-segments below overflow:hidden track');
+  assert.equal(segmentedTrack.segsHidden, false);
+  assert.equal(segmentedTrack.segsDisplay, 'flex');
+  assert.ok(segmentedTrack.segsRect.height > 0 && segmentedTrack.segsRect.width > 0, 'segments container must have non-zero size');
+  assert.ok(segmentedTrack.segsRect.top >= segmentedTrack.trackRect.top - 0.5 && segmentedTrack.segsRect.bottom <= segmentedTrack.trackRect.bottom + 0.5,
+    `segments must remain aligned inside #context-track (${JSON.stringify(segmentedTrack.segsRect)} vs ${JSON.stringify(segmentedTrack.trackRect)})`);
+  assert.ok(segmentedTrack.firstSegRect && segmentedTrack.firstSegRect.width > 0 && segmentedTrack.firstSegRect.height > 0, 'first colored segment must be visible');
+  await evalJs(`() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await waitUntil(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-card').hidden`, 'card hides after segmented bar check');
+
   // 5. Quiet fallback when host composition is unavailable (no nagging notice banner, collapses cleanly to single-column trend view)
   await evalJs(`() => {
     window.testCompositionUnavailable = true;

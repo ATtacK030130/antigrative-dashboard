@@ -135,4 +135,10 @@ class LifecycleTests(unittest.TestCase):
         with zipfile.ZipFile(output) as bundle:
             self.assertEqual(set(bundle.namelist()), {'antigrative-dashboard/plugin.json', 'antigrative-dashboard/sidecars/panel/main.mjs'})
 
+    def test_plugin_manifest_declares_repository_and_homepage(self):
+        manifest = manager.json_read(manager.SOURCE / 'plugin.json')
+        self.assertEqual(manifest.get('name'), 'antigravity-pulse')
+        self.assertEqual(manifest.get('repository'), 'https://github.com/ATtacK030130/antigrative-dashboard')
+        self.assertEqual(manifest.get('homepage'), 'https://github.com/ATtacK030130/antigrative-dashboard')
+
 if __name__ == '__main__': unittest.main()

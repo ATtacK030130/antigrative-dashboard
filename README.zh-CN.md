@@ -171,6 +171,8 @@ python manage.py install
 
 `python manage.py install --panel-only` 关闭内嵌挂载，只安装原生 sidecar 面板。需要账号原生 UI Extensions 已开放；这个模式不能保证出现模型旁的缩略条。
 
+为兼容早期安装、更新锁与本地数据路径，内部插件 ID 仍保持 `antigravity-pulse`（公开项目名为 **Antigrative Dashboard**），并在 `plugin.json` 中通过 `repository` 与 `homepage` 明确指向 `https://github.com/ATtacK030130/antigrative-dashboard`。由于 Antigravity 要求插件的 `name` 全局唯一，请勿同时安装其他同样使用 `"name": "antigravity-pulse"` 的插件（否则其中一个插件会被静默覆盖）；安装前请先卸载或停用同名冲突插件。
+
 ## 上下文窗口
 
 状态栏显示环形占用指示与百分比；悬停查看“已用 / 剩余”比例、已用 Token 与容量、采样模型，以及 5h 和周额度余额、倒计时、重置时间。额度组选择和刷新也在同一张悬浮卡中。数值来自最近请求开始时的 `contextWindowMetadata.estimatedTokensUsed` / `maxContextTokens`，由宿主估计。不是会话累计输入量，也不是生成中的实时 Token 计数。

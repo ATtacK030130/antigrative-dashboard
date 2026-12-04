@@ -1,5 +1,6 @@
 // Pure transforms for context composition and per-session occupancy trends.
 // No credentials, prompts, or message text enter the public result.
+import { actualPromptTokens, isRunningStatus } from './context.mjs';
 
 const count = value => (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) && Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
 const cleanText = (value, max = 160) => typeof value === 'string'
@@ -51,10 +52,11 @@ function isCompactionStep(step) {
 // Extract bounded per-request context occupancy points and compaction markers
 // directly from already-fetched trajectory steps and generatorMetadata.
 // Adds zero RPC calls and zero polling overhead.
-export function contextTrendMetrics(steps = [], generators = [], { maxPoints = 64 } = {}) {
-  const points = [];
+export function contextTrendMetrics(steps = [], generators = [], { maxPoints = 64, status = null } = {}) {
+  const rawPoints = [];
   const seen = new Set();
   let lastMaxTokens = null;
+  let lastChatIndex = -1;
 
   const iterable = v => Boolean(v && typeof v !== 'string' && typeof v[Symbol.iterator] === 'function');
 
@@ -63,6 +65,8 @@ export function contextTrendMetrics(steps = [], generators = [], { maxPoints = 6
     for (const generator of generators) {
       const chat = generator?.chatModel;
       if (!chat || typeof chat !== 'object') { index++; continue; }
+      const chatIndex = index;
+      lastChatIndex = chatIndex;
       const usage = chat.usage;
       const id = usage?.responseId ? `response:${usage.apiProvider || ''}:${usage.responseId}`
         : usage?.messageId ? `message:${usage.messageId}` : `index:${index}`;
@@ -75,15 +79,7 @@ export function contextTrendMetrics(steps = [], generators = [], { maxPoints = 6
       const cwmMax = count(cwm?.maxContextTokens);
       if (cwmMax > 0) lastMaxTokens = cwmMax;
 
-      let actualUsed = null;
-      if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
-        const input = count(usage.inputTokens);
-        const read = usage.cacheReadTokens === undefined ? 0 : count(usage.cacheReadTokens);
-        const write = usage.cacheWriteTokens === undefined ? 0 : count(usage.cacheWriteTokens);
-        if (input !== null && read !== null && write !== null) {
-          actualUsed = count(input + read + write);
-        }
-      }
+      const actualUsed = actualPromptTokens(usage);
       const useActual = actualUsed !== null && (actualUsed > 0 || !(cwmUsed > 0));
       const usedTokens = useActual ? actualUsed : cwmUsed;
       if (usedTokens === null) continue;
@@ -92,13 +88,24 @@ export function contextTrendMetrics(steps = [], generators = [], { maxPoints = 6
         ? generator.stepIndices.filter(n => Number.isInteger(n) && n >= 0)
         : [];
       const maxTokens = cwmMax > 0 ? cwmMax : lastMaxTokens;
-      points.push({
+      rawPoints.push({
         usedTokens,
         maxTokens: maxTokens > 0 ? maxTokens : null,
         anchor: indices.length ? Math.min(...indices) : null,
+        actual: useActual,
+        chatIndex,
       });
     }
   }
+
+  const hasAnyActual = rawPoints.some(p => p.actual);
+  const running = isRunningStatus(status);
+  // Ignore failed/aborted historical attempts that carry only a pre-request
+  // host estimate once any API-reported usage exists; keep the trailing
+  // estimate only while the request is actively running.
+  const points = hasAnyActual
+    ? rawPoints.filter(p => p.actual || (running && p.chatIndex === lastChatIndex))
+    : rawPoints;
 
   if (!points.length) return null;
 

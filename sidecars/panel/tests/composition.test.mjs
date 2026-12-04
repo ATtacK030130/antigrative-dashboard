@@ -89,6 +89,68 @@ test('contextTrendMetrics extracts deduplicated points, input fallback, compacti
   assert.equal(capped.points.at(-1).usedTokens, 10000 + 79 * 1000);
 });
 
+test('contextTrendMetrics excludes failed host-estimate spikes while keeping active running tail (Issue #36)', () => {
+  const steps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT' },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+    { type: 'CORTEX_STEP_TYPE_CONTEXT_COMPACTION' },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+  ];
+  const generators = [
+    {
+      stepIndices: [1],
+      chatModel: {
+        usage: { responseId: 'ok-1', inputTokens: '6000', cacheReadTokens: '400000' },
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: '590000', maxContextTokens: '512000' } },
+      },
+    },
+    // Quota-limit failed attempt with inflated host estimate and no API usage
+    {
+      chatModel: {
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: '600500', maxContextTokens: '512000' } },
+      },
+    },
+    {
+      stepIndices: [3],
+      chatModel: {
+        usage: { responseId: 'ok-2', inputTokens: '4000', cacheReadTokens: '450000' },
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: '580000', maxContextTokens: '512000' } },
+      },
+    },
+    {
+      stepIndices: [4],
+      chatModel: {
+        usage: { responseId: 'ok-3', inputTokens: '8000', cacheReadTokens: '410000' },
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: '520000', maxContextTokens: '512000' } },
+      },
+    },
+    // Trailing failed attempt after quota exhaustion
+    {
+      chatModel: {
+        chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: '615000', maxContextTokens: '512000' } },
+      },
+    },
+  ];
+
+  // When idle/stopped, both historical and trailing failed attempts are omitted.
+  const idleTrend = contextTrendMetrics(steps, generators, { status: 'CASCADE_RUN_STATUS_IDLE' });
+  assert.equal(idleTrend.totalRequests, 3);
+  assert.deepEqual(idleTrend.points, [
+    { usedTokens: 406000, maxTokens: 512000 },
+    { usedTokens: 454000, maxTokens: 512000 },
+    { usedTokens: 418000, maxTokens: 512000 },
+  ]);
+  assert.deepEqual(idleTrend.compactions, [
+    { pointIndex: 1, beforeTokens: 406000, afterTokens: 454000, maxTokens: 512000 },
+  ]);
+
+  // While RUNNING, only the active trailing estimate is included; historical failed spikes stay excluded.
+  const runningTrend = contextTrendMetrics(steps, generators, { status: 'CASCADE_RUN_STATUS_RUNNING' });
+  assert.equal(runningTrend.totalRequests, 4);
+  assert.deepEqual(runningTrend.points.map(p => p.usedTokens), [406000, 454000, 418000, 615000]);
+});
+
 test('safeContextTrend validates shape and trajectoryMetrics + history preserve contextTrend', async t => {
   assert.equal(safeContextTrend(null), null);
   assert.equal(safeContextTrend({ version: 2, points: [{ usedTokens: 1, maxTokens: 10 }] }), null);

@@ -180,7 +180,7 @@ First installation, plugin code updates, and uninstall require a full app restar
 
 `python manage.py install --panel-only` disables inline attachment and installs only the sidecar panel. It requires native UI Extensions to be available on the account and does not provide the inline strip.
 
-The stable internal plugin ID remains `antigravity-pulse` for compatibility with earlier installations. The public project name is **Antigrative Dashboard**.
+The stable internal plugin ID remains `antigravity-pulse` for compatibility with earlier installations, update locks, and local data paths. The public project name is **Antigrative Dashboard**, and `plugin.json` declares `repository` and `homepage` pointing to `https://github.com/ATtacK030130/antigrative-dashboard`. Because Antigravity requires plugin `name` identifiers to be globally unique, do not install another plugin that also uses `"name": "antigravity-pulse"` alongside this one (otherwise one plugin will silently shadow the other); uninstall or disable any conflicting plugin first.
 
 ## How the numbers work
 
