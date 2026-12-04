@@ -1,6 +1,7 @@
 // Disk-backed exact statistics. Run only inside the bounded background worker.
 import {DatabaseSync} from 'node:sqlite';
 import {trajectoryMetrics} from './metrics.mjs';
+import {contextTrendMetrics,MAX_FULL_TREND_POINTS} from './composition.mjs';
 import {usageRecords} from './usage.mjs';
 import {taskRecords,mergeTaskRecords} from './task-usage.mjs';
 import {delegatedIds} from './delegation.mjs';
@@ -103,7 +104,10 @@ CREATE TABLE IF NOT EXISTS deviations(v REAL); CREATE INDEX IF NOT EXISTS deviat
   const self=this,samples=this.sequence('samples');samples.push=value=>{const i=self.sampleCount++;self.samplePut(i,value);};
   const ids={has:id=>!!self.statement('SELECT 1 FROM identities WHERE id=?').get(id),get(id){const r=self.statement('SELECT signature,seq,j FROM identities JOIN samples ON seq=i WHERE id=?').get(id);return r?{signature:r.signature,sample:decodeSample(r.j)}:undefined;},set(id,value){const old=self.statement('SELECT seq FROM identities WHERE id=?').get(id);if(old)self.samplePut(old.seq,value.sample);else self.statement('INSERT INTO identities VALUES(?,?,?)').run(id,value.signature,samples.length-1);},get size(){return self.statement('SELECT count(*) n FROM identities').get().n;}};
   const metrics=trajectoryMetrics({trajectory:{cascadeId:this.id,steps,generatorMetadata:this.sequence('generators')},status,numTotalSteps:counts.steps,numTotalGeneratorMetadata:counts.generators},{samples,ids,classify:()=>this.classify(),toolSeconds:()=>this.toolSeconds()});
-  this.flush();return {metrics,delegatedIds:[...links]};
+  const fullContextTrend=metrics.contextTrend&&metrics.contextTrend.totalRequests>metrics.contextTrend.points.length
+    ? contextTrendMetrics(steps,this.sequence('generators'),{maxPoints:MAX_FULL_TREND_POINTS,status})
+    : null;
+  this.flush();return {metrics,delegatedIds:[...links],...(fullContextTrend?{fullContextTrend}:{})};
   }catch(error){this.rollback();throw error;}
  }
  *iterateUsageRecords(){for(const row of this.statement('SELECT j FROM usage ORDER BY rowid').iterate()){this.tick();yield JSON.parse(row.j);}}

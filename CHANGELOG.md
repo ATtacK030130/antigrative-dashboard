@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.24 — 2026-12-04
+
+- Token usage card: click-to-toggle session average vs. latest request cache hit rate (#33):
+  - Record per-conversation `cache.latestHitRate` in `sidecars/panel/metrics.mjs` and validate/reconcile it alongside `cache.hitRate` in `sidecars/panel/history.mjs` (multi-subagent aggregated tasks keep the aggregate rate without mixing scopes).
+  - Persist `cacheRateMode` (`avg` / `latest`) through `PreferencesStore` (`compat/preferences.mjs`, `compat/ipc-host.cjs`, `compat/runtime-ui.mjs`, `compat/i18n.cjs`) so the inline status strip and sidebar panel stay synchronized across restarts.
+  - Turn the Token usage card hit-rate badge into a clickable pill (`Avg xx%` / `Latest xx%`, `均 xx%` / `最新 xx%`) synced with the bottom strip chip and bilingual dual-metric tooltips (`compat/inline-widget.cjs`, `sidecars/panel/app.js`, `sidecars/panel/index.html`, `sidecars/panel/styles.css`).
+- Context occupancy trend: overlay per-request cache hit curve, `USER_INPUT` turn nodes, and on-demand long-session zoom/pan (#33):
+  - Extend `contextTrendMetrics()` and `safeContextTrend()` (`sidecars/panel/composition.mjs`) with per-request `cacheHits` and two-pointer $O(S+P)$ `USER_INPUT` `turns` mapping while preserving `v0.9.23` failed-request filtering (`#36`).
+  - Keep routine snapshots and `history-v1` strictly bounded at 64 points / 64 KiB; cache full session trends (up to 2,048 points, bounded 4-session LRU) in `MetricsStore` (`sidecars/panel/store.mjs`, `sidecars/panel/disk-statistics.mjs`) and deliver `fullContextTrend` **only on demand** when the Context Inspector modal requests `includeComposition: true`.
+  - Overlay the cache hit curve, hollow blue user-turn nodes, vertical turn guides, legend, and an independent non-truncating readout bar in both the Context Inspector modal (`compat/context-ui.cjs`) and the compact sidebar mini-chart (`sidecars/panel/app.js`, capped at recent 64 points).
+  - Default long-session trend views to the latest 64 requests (`Last 64 / {total}`) with one-click `All` / `Last 64` switching, anchor-based wheel zoom, pointer-capture drag pan, horizontal trackpad pan, and double-click toggle.
+- Lazy-mounted Context Inspector modal with automatic destruction on close (#33):
+  - Refactor `compat/context-ui.cjs` to mount `<dialog>`, Shadow DOM, SVG plot, `MutationObserver`, and global `document` listeners only on `open()`, and tear them down completely (along with releasing renderer `fullContextTrend` references) on `close()` / `dispose()`.
+
 ## 0.9.23 — 2026-12-04
 
 - Fix inline context card segmented progress bar disappearing after loading context composition (#34):

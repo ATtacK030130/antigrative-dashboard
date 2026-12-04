@@ -46,8 +46,13 @@ module.exports = function installAgPulseInlineWidget() {
     cache:value=>localSet('ag-pulse-bar-placement',value),
     write:input=>window.agPulseHost.setPreferences(input),changed:()=>{for(const inst of instances)inst.onBarPlacementChanged();},
   });
+  const cacheRateMode=language.connectCacheRateMode({
+    initial:localGet('ag-pulse-cache-rate-mode'),
+    cache:value=>localSet('ag-pulse-cache-rate-mode',value),
+    write:input=>window.agPulseHost.setPreferences(input),changed:()=>{for(const inst of instances)inst.onCacheRateModeChanged();},
+  });
   const isContextOnlyBar=()=>barHidden.isHidden('speed')&&barHidden.isHidden('cache');
-  function syncGuide(value){speedStyle.sync(value);usageScope.sync(value);barHidden.sync(value);barPlacement.sync(value);if(value?.languageGuideDismissed===true)guideDismissed=true;if(value?.usageGuideDismissed===true){usageGuideDismissed=true;for(const inst of instances)inst.syncUsageGuide();}}
+  function syncGuide(value){speedStyle.sync(value);usageScope.sync(value);barHidden.sync(value);barPlacement.sync(value);cacheRateMode.sync(value);if(value?.languageGuideDismissed===true)guideDismissed=true;if(value?.usageGuideDismissed===true){usageGuideDismissed=true;for(const inst of instances)inst.syncUsageGuide();}}
   const preferences=language.connectPreferences({
     read:async()=>{const value=await window.agPulseHost.getPreferences();syncGuide(value);return value;},
     write:async input=>{const value=await window.agPulseHost.setPreferences(input);syncGuide(value);return value;},
@@ -1138,7 +1143,7 @@ module.exports = function installAgPulseInlineWidget() {
       .speed-unit{font-size:11px;font-weight:400;color:var(--pulse-muted)}.speed-unit[hidden]{display:none!important}
       .speed-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--pulse-separator);font-size:11px;color:var(--pulse-muted);font-variant-numeric:tabular-nums}.speed-meta span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .speed-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;font-size:11px;color:var(--pulse-muted);font-variant-numeric:tabular-nums}#speed-basis-tag{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#speed-basis-tag:empty{display:none}#samples{flex:none;white-space:nowrap;margin-left:auto}
-      .heading.cache-hero{display:block;padding-bottom:9px;margin-bottom:0}.cache-hero-main{display:flex;flex-direction:column;gap:3px}.cache-hero-value{display:flex;align-items:baseline;justify-content:space-between;gap:8px;line-height:1.1}.cache-hero-total{display:inline-flex;align-items:baseline;gap:5px;min-width:0}#cache-coverage{font-size:21px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--pulse-foreground)}#cache-coverage-unit{font-size:12px;font-weight:500}.rate-pill{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;font-size:11px;font-weight:600;color:var(--pulse-accent);background:color-mix(in srgb,var(--pulse-accent) 14%,transparent);font-variant-numeric:tabular-nums}
+      .heading.cache-hero{display:block;padding-bottom:9px;margin-bottom:0}.cache-hero-main{display:flex;flex-direction:column;gap:3px}.cache-hero-value{display:flex;align-items:baseline;justify-content:space-between;gap:8px;line-height:1.1}.cache-hero-total{display:inline-flex;align-items:baseline;gap:5px;min-width:0}#cache-coverage{font-size:21px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--pulse-foreground);white-space:nowrap}#cache-coverage-unit{font-size:12px;font-weight:500}.rate-pill{display:inline-flex;align-items:center;flex:none;padding:2px 7px;margin:0;border:0;border-radius:5px;font:inherit;font-size:11px;font-weight:600;color:var(--pulse-accent);background:color-mix(in srgb,var(--pulse-accent) 14%,transparent);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;transition:background-color 120ms ease,transform 120ms ease}.rate-pill:hover{background:color-mix(in srgb,var(--pulse-accent) 22%,transparent)}.rate-pill:active{transform:scale(.97)}.rate-pill:focus-visible{outline:2px solid var(--pulse-accent);outline-offset:2px}.rate-pill[disabled]{cursor:default;opacity:.85}.rate-pill[disabled]:hover{background:color-mix(in srgb,var(--pulse-accent) 14%,transparent)}.rate-pill[disabled]:active{transform:none}
       .cache-meter{display:flex;gap:2px;height:4px;border-radius:999px;background:var(--pulse-track);overflow:hidden;margin-top:8px}.cache-meter i{display:block;height:100%;width:0;min-width:0}#cache-seg-read{background:var(--pulse-accent)}#cache-seg-miss{background:color-mix(in srgb,var(--pulse-emphasis) 42%,var(--pulse-track))}#cache-seg-out{background:var(--pulse-muted);opacity:.55}
       #usage-entry{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:9px;margin-top:10px;border-top:1px solid var(--pulse-separator)}#usage-entry[hidden]{display:none}
       .usage-summary{display:flex;align-items:baseline;gap:10px;min-width:0;flex:1 1 auto}.usage-summary>div{min-width:0}.usage-label{font-size:11px;line-height:1.25;color:var(--pulse-muted);white-space:nowrap}.usage-val{display:flex;align-items:baseline;gap:2px;white-space:nowrap;line-height:1.3}.usage-summary strong{font-size:13px;font-weight:600;color:var(--pulse-foreground);font-variant-numeric:tabular-nums}.usage-unit{font-size:11px;color:var(--pulse-muted)}
@@ -1209,7 +1214,7 @@ module.exports = function installAgPulseInlineWidget() {
       <div class="speed-meta" id="speed-meta"><span id="speed-times">—</span><span id="tokens">—</span></div>
       <div class="speed-foot" id="speed-foot"><span id="speed-basis-tag"></span><span id="samples">—</span></div>
     </section><section class="card" id="cache-card" role="region" data-i18n-aria="cacheTitle" aria-label="Token cache" hidden>
-      <div class="heading cache-hero"><div class="cache-hero-main"><div class="hero-label">${svg('cache')}<span data-i18n="cacheTitle">Token cache</span></div><div class="cache-hero-value"><span class="cache-hero-total" id="cache-hero-total"><strong id="cache-coverage">—</strong><span class="speed-unit" id="cache-coverage-unit">toks</span></span><span class="rate-pill" id="cache-detail-rate">—</span></div></div><div class="cache-meter" aria-hidden="true"><i id="cache-seg-read"></i><i id="cache-seg-miss"></i><i id="cache-seg-out"></i></div></div>
+      <div class="heading cache-hero"><div class="cache-hero-main"><div class="hero-label">${svg('cache')}<span data-i18n="cacheTitle">Token cache</span></div><div class="cache-hero-value"><span class="cache-hero-total" id="cache-hero-total"><strong id="cache-coverage">—</strong><span class="speed-unit" id="cache-coverage-unit">toks</span></span><button type="button" class="rate-pill" id="cache-detail-rate">—</button></div></div><div class="cache-meter" aria-hidden="true"><i id="cache-seg-read"></i><i id="cache-seg-miss"></i><i id="cache-seg-out"></i></div></div>
       <dl class="stats-grid cache-stats">${[['cacheRead','cache-read'],['cacheMiss','cache-miss'],['cacheOutput','cache-output']].map(([key,id])=>`<div id="${id}-cell"><dt data-i18n="${key}">${t(key)}</dt><dd><strong id="${id}">—</strong><span class="speed-unit" id="${id}-unit" hidden> toks</span></dd></div>`).join('')}<div id="cache-write-row" class="span-row" hidden><dt data-i18n="cacheWrite">${t('cacheWrite')}</dt><dd id="cache-write">—</dd></div><div class="span-row" id="task-own-row" hidden><dt data-i18n="taskOwn">${t('taskOwn')}</dt><dd id="task-own">—</dd></div><div class="span-row" id="task-subagents-row" hidden><dt id="task-subagents-label"></dt><dd id="task-subagents">—</dd></div></dl><p class="footnote" id="cache-note" hidden></p>
     </section><section class="card context-card" id="context-card" role="region" data-i18n-aria="context" hidden>
       <div class="heading context-hero"><span class="hero-label">${svg('context')}<span data-i18n="context">Context window</span></span><span class="tag" id="context-model">—</span></div>
@@ -1262,13 +1267,17 @@ module.exports = function installAgPulseInlineWidget() {
     for(const button of root.querySelectorAll('.refresh'))button.addEventListener('click',()=>refreshManually(false));
     for(const button of root.querySelectorAll('[data-language-choice]'))button.addEventListener('click',()=>void preferences.choose(button.dataset.languageChoice));
     for(const button of root.querySelectorAll('[data-speed-style-choice]'))button.addEventListener('click',()=>void speedStyle.choose(button.dataset.speedStyleChoice));
+    $('cache-detail-rate')?.addEventListener('click',()=>void cacheRateMode.choose(cacheRateMode.mode==='latest'?'avg':'latest'));
     $('bar-prefs-toggle')?.addEventListener('click',()=>{const kb=$('bar-prefs-toggle')?.matches(':focus-visible');setBarEditOpen(true,{focus:kb});});
     $('bar-prefs-back')?.addEventListener('click',()=>{const kb=$('bar-prefs-back')?.matches(':focus-visible');setBarEditOpen(false,{focus:kb});});
     for(const button of root.querySelectorAll('[data-bar-chip-toggle]'))button.addEventListener('click',()=>void barHidden.toggle(button.dataset.barChipToggle));
     for(const button of root.querySelectorAll('[data-bar-placement-choice]'))button.addEventListener('click',()=>void barPlacement.choose(button.dataset.barPlacementChoice));
     if(window.__agPulseContextFactory){
-      contextInspector=window.__agPulseContextFactory({root,language,setMarkup,onRefresh:()=>refreshComposition(true)});
-      root.getElementById('context-inspector')?.addEventListener('close',scheduleLayout);
+      contextInspector=window.__agPulseContextFactory({
+        root,language,setMarkup,
+        onRefresh:()=>refreshComposition(true),
+        onClose:()=>{if(data?.fullContextTrend)data={...data,fullContextTrend:null};scheduleLayout();},
+      });
       $('open-context-inspector')?.addEventListener('click',()=>{
         if(!contextInspector)return;
         const trigger=root.querySelector('[data-card="context"]');
@@ -1453,11 +1462,26 @@ module.exports = function installAgPulseInlineWidget() {
     const respOut=speed?.counts?.responseOutput,thinkOut=speed?.counts?.thinkingOutput;
     text('tokens',speed?`${count(respOut)} / ${count(thinkOut)} ${tokUnit((respOut||0)+(thinkOut||0))}`:'—');
     const usage=taskUsage||speed,cache=usage?.cache;
-    text('cache-rate',pct(cache?.hitRate));text('cache-detail-rate',pct(cache?.hitRate));
+    const latestHit=typeof speed?.cache?.latestHitRate==='number'&&Number.isFinite(speed.cache.latestHitRate)?speed.cache.latestHitRate:null;
+    const avgHit=typeof cache?.hitRate==='number'&&Number.isFinite(cache.hitRate)?cache.hitRate:null;
+    const canToggleRate=!taskUsage&&latestHit!==null&&avgHit!==null;
+    const showLatest=canToggleRate?cacheRateMode.mode==='latest':(!taskUsage&&latestHit!==null&&avgHit===null);
+    const stripHit=showLatest?latestHit:avgHit;
+    text('cache-rate',pct(stripHit));
+    const detailPill=$('cache-detail-rate');
+    text('cache-detail-rate',canToggleRate?t(showLatest?'cacheLatestPill':'cacheAvgPill',{rate:pct(stripHit)}):pct(stripHit));
+    if(detailPill){
+      detailPill.disabled=!canToggleRate;
+      attribute(detailPill,'aria-pressed',canToggleRate?String(showLatest):null);
+    }
+    const detailTip=canToggleRate?t(showLatest?'cacheRateLatestTip':'cacheRateAvgTip',{latest:pct(latestHit),avg:pct(avgHit)}):null;
+    attribute(detailPill,'title',detailTip);
+    const chipTip=canToggleRate?t('cacheRateTip',{latest:pct(latestHit),avg:pct(avgHit)}):null;
+    if(!collectionActive&&!currentOnly)attribute(cacheChip,'title',chipTip);
     const tokens=usage?.tokens || cache;
     // Keep coverage in the data model; the compact card shows readable counters.
     const hasTotal=tokens?.measuredRequests&&Number.isSafeInteger(tokens.totalTokens)&&tokens.totalTokens>=0;
-    const hasStripData=Boolean(collectionActive||stripRate!==null||hasTotal||(typeof cache?.hitRate==='number'&&Number.isFinite(cache.hitRate))||hasCapacity);
+    const hasStripData=Boolean(collectionActive||stripRate!==null||hasTotal||(typeof stripHit==='number'&&Number.isFinite(stripHit))||hasCapacity);
     if(!hasStripData){
       emptyCompact=true;
       if(hydrated)seenEmptySession=true;
@@ -1713,7 +1737,8 @@ module.exports = function installAgPulseInlineWidget() {
     pending=true;lastFetch=Date.now();
     refreshRequest=(async()=>{
       const composerModel=currentComposerModel();
-      try{const result=await window.agPulseHost.getMetrics({conversationId:conversation,force,...(quotaRefresh?{quotaRefresh:true}:{}),...(composerModel?{composerModel}:{}),...(syncUsage?{usageSync:true}:{})});if(!current())return;if(force||quotaRefresh)lastQuotaHoverAt=Date.now();node.style.visibility=result.enabled===false?'hidden':'';if(result.enabled===false){hide();return;}if(result.transient&&data&&(hydrated||data.speed||data.groups?.length)){data={...data,connection:'stale',error:null};render();return;}if(!conversation||result.speed&&result.speed.conversationId!==conversation)result.speed=null;if(result.usage?.scope&&data?.usage?.scope===usageScope.scope&&result.usage.scope!==usageScope.scope&&(data.usage.activeAccountKey??null)===(result.usage.activeAccountKey??null))result.usage=data.usage;data=result;if(!result.transient)hydrated=true;if(result.preferences){syncGuide(result.preferences);preferences.sync(result.preferences);guideReady=!preferences.error;}if(Object.hasOwn(result,'theme'))themeController?.setHostTheme(result.theme);render();}
+      const modalOpen=Boolean(contextInspector?.isOpen);
+      try{const result=await window.agPulseHost.getMetrics({conversationId:conversation,force,...(quotaRefresh?{quotaRefresh:true}:{}),...(modalOpen?{includeComposition:true}:{}),...(composerModel?{composerModel}:{}),...(syncUsage?{usageSync:true}:{})});if(!current())return;if(force||quotaRefresh)lastQuotaHoverAt=Date.now();node.style.visibility=result.enabled===false?'hidden':'';if(result.enabled===false){hide();return;}if(result.transient&&data&&(hydrated||data.speed||data.groups?.length)){data={...data,connection:'stale',error:null};render();return;}if(!conversation||result.speed&&result.speed.conversationId!==conversation)result.speed=null;if(result.usage?.scope&&data?.usage?.scope===usageScope.scope&&result.usage.scope!==usageScope.scope&&(data.usage.activeAccountKey??null)===(result.usage.activeAccountKey??null))result.usage=data.usage;data=result;if(!result.transient)hydrated=true;if(result.preferences){syncGuide(result.preferences);preferences.sync(result.preferences);guideReady=!preferences.error;}if(Object.hasOwn(result,'theme'))themeController?.setHostTheme(result.theme);render();}
       catch{if(current()&&data){data={...data,connection:'stale',error:null};render();}}
       finally{if(epoch===requestEpoch){pending=false;refreshRequest=null;}}
     })();
@@ -1736,6 +1761,7 @@ module.exports = function installAgPulseInlineWidget() {
     onLocaleChanged(){if(root){localize();render();tick();position();}},
     onSpeedStyleChanged(){if(root){attribute(node,'data-speed-style',speedStyle.style);localize();paintSpeed([],'idle',0.36,false);render();tick();position();}},
     onUsageScopeChanged(){if(root){render();}},
+    onCacheRateModeChanged(){if(root){render();if(!parked&&composer){fit();position();}}},
     onBarPrefsChanged(){if(root){if(cardName&&barHidden.isHidden(cardName))hide();localize();densityProbe=null;if(!parked&&composer){fit();position();}}},
     onBarPlacementChanged(){if(root){localize();densityProbe=null;if(!parked&&composer)mountTo(composer);}},
     syncUsageGuide(){usageDashboard?.syncGuideDismissed();},
@@ -1808,7 +1834,7 @@ module.exports = function installAgPulseInlineWidget() {
   const timerId=setInterval(()=>{mount();for(const inst of instances)inst.poll();},1000);
   window.__agPulseDispose=()=>{
     disposed=true;
-    clearInterval(timerId);if(layoutFrame!==null)cancelAnimationFrame(layoutFrame);observer.disconnect();preferences.dispose();speedStyle.dispose();usageScope.dispose();barHidden.dispose();barPlacement.dispose();
+    clearInterval(timerId);if(layoutFrame!==null)cancelAnimationFrame(layoutFrame);observer.disconnect();preferences.dispose();speedStyle.dispose();usageScope.dispose();barHidden.dispose();barPlacement.dispose();cacheRateMode.dispose();
     for(const inst of instances.splice(0))inst.dispose();
     document.removeEventListener('keydown',onKey);document.removeEventListener('pointerdown',onPointer);document.removeEventListener('focusin',onFocus);
     document.removeEventListener('scroll',scheduleLayout,true);window.removeEventListener('resize',scheduleLayout);

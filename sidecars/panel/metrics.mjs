@@ -66,6 +66,7 @@ export function trajectoryMetrics(response, storage = null) {
   const counts = { input: 0, output: 0, responseOutput: 0, thinkingOutput: 0, cacheRead: 0, cacheWrite: 0 };
   let modelSeconds = 0, ttftSeconds = 0, ttftSamples = 0, missingTiming = 0;
   const cache = { inputTokens:0, cachedTokens:0, cacheWriteTokens:0, uncachedTokens:0, outputTokens:0, measuredRequests:0, missingRequests:0 };
+  let latestCacheHitRate = null;
   // Token availability is independent of cache-ratio availability. In particular,
   // a historical request may retain output usage but lack normalized input data.
   const tokens = { inputTokens:0, cachedTokens:0, cacheWriteTokens:0, uncachedTokens:0, outputTokens:0,
@@ -98,6 +99,7 @@ export function trajectoryMetrics(response, storage = null) {
       for(const key of ['inputTokens','cachedTokens','cacheWriteTokens','uncachedTokens'])cache[key]+=cached[key];
       cache.outputTokens+=tokenCount(usage.outputTokens)??0;
       cache.measuredRequests++;
+      if(cached.inputTokens>0)latestCacheHitRate=cached.cachedTokens/cached.inputTokens;
     } else cache.missingRequests++;
     const output = tokenCount(usage.outputTokens);
     // These fields come from the local normalized ModelUsageStats contract,
@@ -207,7 +209,7 @@ export function trajectoryMetrics(response, storage = null) {
     requests: ids.size, measuredRequests: acceptedCount, missingTiming, excludedTiming, rateWarnings, timingReasons, rateVersion: RATE_VERSION, counts,
     tokens:{...tokens,totalTokens,
       complete:tokens.missingInputRequests===0&&tokens.missingOutputRequests===0&&inputParts.every(value=>value!==null)&&tokens.outputTokens!==null&&totalTokens!==null},
-    cache:{...cache,totalTokens:cache.inputTokens+cache.outputTokens,hitRate:cache.inputTokens>0?cache.cachedTokens/cache.inputTokens:null,complete:cache.missingRequests===0},
+    cache:{...cache,totalTokens:cache.inputTokens+cache.outputTokens,hitRate:cache.inputTokens>0?cache.cachedTokens/cache.inputTokens:null,latestHitRate:latestCacheHitRate,complete:cache.missingRequests===0},
     tps: streamingSeconds > 0 ? sampledTokens / streamingSeconds : null, latestTps: latest?.status === 'ok' ? latest.tps : null,
     peakTps, recentTps, lastActiveAt,
     latestRateStatus: latest?.status ?? 'missing',

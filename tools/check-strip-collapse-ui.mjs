@@ -248,7 +248,7 @@ const html = `<!doctype html>
       window.testPrefs = { ...window.testPrefs, ...input, revision: window.testPrefs.revision + 1 };
       return { ...window.testPrefs };
     },
-    updatePlugin: async () => ({ state: 'current', currentVersion: '0.9.23', latestVersion: '0.9.23' }),
+    updatePlugin: async () => ({ state: 'current', currentVersion: '0.9.24', latestVersion: '0.9.24' }),
     report: () => {},
   };
   window.__agPulseI18nFactory = (${extract(i18nSrc)});
@@ -361,6 +361,41 @@ try {
   assert.equal(fullState.metricCalls.some(c => c.includeComposition === true), false, 'idle polling must NEVER request composition');
   assert.equal(fullState.actionRowText, '查看构成', 'context action row must have zero verbose descriptive text');
 
+  // 1b. Token cache card: clicking #cache-detail-rate toggles Avg <-> Latest and syncs strip + PreferencesStore
+  await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.querySelector('[data-card="cache"]').click()`);
+  await waitUntil(`() => !document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('cache-card').hidden`, 'cache card opens');
+  const cacheAvgState = await evalJs(`() => {
+    const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
+    return {
+      stripRate: sr.getElementById('cache-rate')?.textContent,
+      pillText: sr.getElementById('cache-detail-rate')?.textContent,
+      pillPressed: sr.getElementById('cache-detail-rate')?.getAttribute('aria-pressed'),
+      hasLazyDialogBeforeOpen: Boolean(sr.getElementById('context-inspector')),
+    };
+  }`);
+  assert.equal(cacheAvgState.stripRate, '86.6%');
+  assert.equal(cacheAvgState.pillText, '均 86.6%');
+  assert.equal(cacheAvgState.pillPressed, 'false');
+  assert.equal(cacheAvgState.hasLazyDialogBeforeOpen, false, 'context inspector dialog must not exist in DOM before open()');
+  await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('cache-detail-rate').click()`);
+  await waitUntil(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('cache-rate')?.textContent === '90.0%'`, 'cache rate toggles to latest');
+  const cacheLatestState = await evalJs(`() => {
+    const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
+    return {
+      stripRate: sr.getElementById('cache-rate')?.textContent,
+      pillText: sr.getElementById('cache-detail-rate')?.textContent,
+      pillPressed: sr.getElementById('cache-detail-rate')?.getAttribute('aria-pressed'),
+      lastPref: window.testPrefWrites.at(-1),
+    };
+  }`);
+  assert.equal(cacheLatestState.pillText, '最新 90.0%');
+  assert.equal(cacheLatestState.pillPressed, 'true');
+  assert.deepEqual(cacheLatestState.lastPref, { cacheRateMode: 'latest' });
+  await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('cache-detail-rate').click()`);
+  await waitUntil(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('cache-rate')?.textContent === '86.6%'`, 'cache rate toggles back to avg');
+  await evalJs(`() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await waitUntil(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('cache-card').hidden`, 'cache card closes');
+
   // 2. Open #context-card -> verify resting footer + in-place morph (+0px height!)
   await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.querySelector('[data-card="context"]').click()`);
   await waitUntil(`() => !document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-card').hidden`, 'context card opens');
@@ -448,9 +483,50 @@ try {
   assert.equal(inspectorState.segCountAfterHydrate, 5, 'context card 4px bar upgrades to 5 colored segments after load');
   await shot('01-context-inspector.png');
 
-  // Close inspector via Escape
+  // 4b. Long-session on-demand fullContextTrend: default Last 64 window -> All -> wheel zoom -> close destroys DOM
+  await evalJs(`() => {
+    const points = Array.from({ length: 90 }, (_, i) => ({ usedTokens: 40000 + ((i % 45) * 9000), maxTokens: 512000 }));
+    const cacheHits = points.map((_, i) => i === 45 ? 0.05 : Math.round((0.86 + (i % 7) * 0.015) * 10000) / 10000);
+    const turns = Array.from({ length: 9 }, (_, i) => ({ pointIndex: i * 10, turn: i + 1 }));
+    const compactions = [{ pointIndex: 45, beforeTokens: 436000, afterTokens: 40000, maxTokens: 512000 }];
+    window.testMetrics.fullContextTrend = { version: 1, totalRequests: 90, totalCompactions: 1, points, cacheHits, turns, compactions };
+    const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
+    sr.getElementById('context-inspector').firstElementChild.shadowRoot.getElementById('ctx-refresh').click();
+  }`);
+  await waitUntil(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-inspector')?.firstElementChild?.shadowRoot;
+    return vs?.getElementById('ctx-trend-meta')?.textContent === '最近 64 / 90 次';
+  }`, 'long-session trend defaults to recent 64 window');
+  await shot('01b-context-inspector-long.png');
+  const longTrendState = await evalJs(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-inspector').firstElementChild.shadowRoot;
+    const beforeBtn = vs.getElementById('ctx-trend-reset')?.textContent;
+    const legendItems = [...vs.querySelectorAll('#ctx-trend-legend .trend-legend-item')].map(el => el.textContent.trim());
+    const turnDotsRecent = vs.querySelectorAll('svg.trend-svg circle[data-turn]').length;
+    vs.getElementById('ctx-trend-reset').click();
+    const allMeta = vs.getElementById('ctx-trend-meta')?.textContent;
+    const allBtn = vs.getElementById('ctx-trend-reset')?.textContent;
+    const turnDotsAll = vs.querySelectorAll('svg.trend-svg circle[data-turn]').length;
+    const hit = vs.querySelector('svg.trend-svg .trend-hit');
+    const r = hit.getBoundingClientRect();
+    hit.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true }));
+    const zoomedMeta = vs.getElementById('ctx-trend-meta')?.textContent;
+    const zoomedBtn = vs.getElementById('ctx-trend-reset')?.textContent;
+    delete window.testMetrics.fullContextTrend;
+    return { beforeBtn, legendItems, turnDotsRecent, allMeta, allBtn, turnDotsAll, zoomedMeta, zoomedBtn };
+  }`);
+  assert.equal(longTrendState.beforeBtn, '全览');
+  assert.deepEqual(longTrendState.legendItems, ['上下文占用', '缓存命中', '提问节点', '压缩']);
+  assert.ok(longTrendState.turnDotsRecent >= 6);
+  assert.equal(longTrendState.allMeta, '90 次请求 · 9 轮');
+  assert.equal(longTrendState.allBtn, '最近 64');
+  assert.equal(longTrendState.turnDotsAll, 9);
+  assert.match(longTrendState.zoomedMeta, /^第 \d+–\d+ \/ 90 次$/);
+  assert.equal(longTrendState.zoomedBtn, '重置');
+
+  // Close inspector via Escape and verify lazy-mounted dialog DOM is destroyed
   await evalJs(`() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-  await waitUntil(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-inspector')?.open === false`, 'inspector closes on Escape');
+  await waitUntil(`() => !document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('context-inspector')`, 'inspector destroys dialog DOM on Escape');
 
   // Reopen context card and verify segmented progress bar is actually visible inside #context-track (Issue #34)
   await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.querySelector('[data-card="context"]').click()`);

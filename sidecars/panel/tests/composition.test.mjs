@@ -441,3 +441,97 @@ test('MetricsStore never polls composition when idle, lazily fetches & caches on
   assert.equal(sUnavail.contextComposition.available, false);
   assert.deepEqual(sUnavail.contextComposition.groups, []);
 });
+
+test('contextTrendMetrics extracts cacheHits and USER_INPUT turns, and store returns fullContextTrend only on includeComposition', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-full-trend-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const steps = [];
+  const generators = [];
+  for (let i = 0; i < 80; i++) {
+    if (i % 10 === 0) steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT' });
+    const stepIndex = steps.length;
+    steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' });
+    const cacheRead = i === 79 ? 9000 : 5000;
+    const input = i === 79 ? 1000 : 5000;
+    generators.push({
+      stepIndices: [stepIndex],
+      chatModel: {
+        usage: {
+          responseId: `r${i}`,
+          apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+          inputTokens: String(input),
+          cacheReadTokens: String(cacheRead),
+          outputTokens: '200',
+        },
+        chatStartMetadata: { contextWindowMetadata: { maxContextTokens: '512000' } },
+      },
+    });
+  }
+
+  // Default stays bounded at 64 points with aligned cacheHits and turns
+  const defaultTrend = contextTrendMetrics(steps, generators);
+  assert.equal(defaultTrend.totalRequests, 80);
+  assert.equal(defaultTrend.points.length, 64);
+  assert.equal(defaultTrend.cacheHits.length, 64);
+  assert.equal(defaultTrend.cacheHits[0], 0.5);
+  assert.equal(defaultTrend.cacheHits.at(-1), 0.9);
+  assert.ok(defaultTrend.turns.length >= 6);
+  assert.equal(defaultTrend.turns[0].turn, 3); // point 20 -> index 4 in 64-point tail -> turn #3
+  assert.equal(defaultTrend.turns[0].pointIndex, 4);
+
+  // Explicit maxPoints preserves full 80-point trajectory
+  const full = contextTrendMetrics(steps, generators, { maxPoints: 2048 });
+  assert.equal(full.points.length, 80);
+  assert.equal(full.cacheHits.length, 80);
+  assert.equal(full.turns.length, 8);
+  assert.deepEqual(full.turns[0], { pointIndex: 0, turn: 1 });
+  assert.deepEqual(full.turns.at(-1), { pointIndex: 70, turn: 8 });
+
+  // safeContextTrend defaults to 64-point cap (with shifted turns/cacheHits) and supports explicit 2048 cap
+  const boundedSafe = safeContextTrend(full);
+  assert.equal(boundedSafe.points.length, 64);
+  assert.equal(boundedSafe.cacheHits.length, 64);
+  assert.equal(boundedSafe.cacheHits.at(-1), 0.9);
+  assert.deepEqual(boundedSafe.turns[0], { pointIndex: 4, turn: 3 });
+
+  const fullSafe = safeContextTrend(full, { maxPoints: 2048 });
+  assert.equal(fullSafe.points.length, 80);
+  assert.equal(fullSafe.turns.length, 8);
+
+  // latestHitRate is populated inside cache and preserved by history + rollback
+  const raw = { trajectory: { cascadeId: CONV_A, steps, generatorMetadata: generators }, numTotalSteps: steps.length, numTotalGeneratorMetadata: generators.length };
+  const m = trajectoryMetrics(raw);
+  assert.equal(m.cache.latestHitRate, 0.9);
+  assert.ok(Math.abs(m.cache.hitRate - (79 * 5000 + 9000) / (80 * 10000)) < 1e-9);
+  const safe = safeMetrics(m, CONV_A);
+  assert.equal(safe.cache.latestHitRate, 0.9);
+  const rolledBack = reconcileMetrics(safe, { ...safe, cache: { ...safe.cache, measuredRequests: 10, latestHitRate: 0.1 } }, new Date().toISOString());
+  assert.equal(rolledBack.cache.latestHitRate, 0.9);
+
+  // MetricsStore Plan A: routine poll omits fullContextTrend (keeps 64 pts); includeComposition returns full 80 pts
+  const fakeClient = {
+    async discover() { return { pid: 901, port: 4401, csrf: 'tok' }; },
+    async call(method) {
+      if (method === 'GetUserStatus') return { userStatus: { email: 'a@test.local' } };
+      if (method === 'RetrieveUserQuotaSummary') return { groups: [] };
+      return {};
+    },
+    async trajectory() { return raw; },
+    async streamContextWindowUsage() { return null; },
+    async getTokenBase() { return null; },
+  };
+  const store = new MetricsStore(fakeClient, { history: new SessionHistory(dir), background: null, transcripts: null });
+  t.after(() => store.dispose());
+
+  const routine = await store.snapshot({ conversationId: CONV_A, selectLatest: false });
+  assert.equal(routine.speed.contextTrend.points.length, 64);
+  assert.equal(routine.fullContextTrend, undefined);
+  assert.equal(routine.speed.cache.latestHitRate, 0.9);
+
+  const modal = await store.snapshot({ conversationId: CONV_A, selectLatest: false, includeComposition: true });
+  assert.equal(modal.speed.contextTrend.points.length, 64);
+  assert.equal(modal.fullContextTrend.points.length, 80);
+  assert.equal(modal.fullContextTrend.turns.length, 8);
+  assert.equal(modal.fullContextTrend.cacheHits.length, 80);
+});
