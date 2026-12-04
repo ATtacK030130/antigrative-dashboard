@@ -2,7 +2,7 @@
   "name": "antigravity-pulse",
   "display_name": "Antigrative Dashboard",
   "description": "Token throughput, cache hit, context window and quotas on Windows, Linux and macOS. English / Chinese switching.",
-  "version": "0.9.22",
+  "version": "0.9.23",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/ATtacK030130/antigrative-dashboard",
   "homepage": "https://github.com/ATtacK030130/antigrative-dashboard"

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.23 — 2026-12-04
+
+- Fix inline context card segmented progress bar disappearing after loading context composition (#34):
+  - Add `[hidden]{display:none!important}` to the inline widget Shadow DOM stylesheet (`compat/inline-widget.cjs`), matching `sidecars/panel/styles.css`, so a hidden `#context-fill` (`display: block; height: 100%`) no longer pushes `#context-segments` out of the `overflow: hidden` 4px `#context-track`.
+- Add optional manifest metadata and clarify global plugin `name` collision handling (#35):
+  - Populate standard `"repository"` and `"homepage"` fields in `plugin.json` pointing to `https://github.com/ATtacK030130/antigrative-dashboard` while keeping `"name": "antigravity-pulse"` for backward compatibility with existing installations, update locks, and local data paths, and document global `name` uniqueness in `README.md` / `README.zh-CN.md`.
+- Fix context occupancy spike and trend pollution after quota-exhausted / failed requests (#36):
+  - When a non-running conversation ends with a failed/aborted attempt carrying only a pre-request host estimate (no valid API `usage` or zero-input empty attempt), retain the most recent completed request's API-reported prompt tokens (`sidecars/panel/context.mjs`, `sidecars/panel/metrics.mjs`, `sidecars/panel/disk-statistics.mjs`); fall back to the host estimate only while the conversation is actively `RUNNING` or when no completed API usage exists yet.
+  - Filter historical and non-running trailing failed host-estimate attempts out of `contextTrendMetrics()` (`sidecars/panel/composition.mjs`) so quota-exhausted spikes no longer pollute the occupancy trend chart, peak occupancy KPI, or compaction deltas.
+
 ## 0.9.22 — 2026-12-02
 
 - Remove the `8 MiB` foreground per-conversation statistics ceiling so ultra-long conversations (e.g. 900M+ tokens / tens of thousands of steps) no longer fail with *"Retained-field estimate exceeded 8.00 MiB"* or fall back to degraded subagent views:

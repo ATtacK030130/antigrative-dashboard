@@ -248,7 +248,7 @@ const html = `<!doctype html>
       window.testPrefs = { ...window.testPrefs, ...input, revision: window.testPrefs.revision + 1 };
       return { ...window.testPrefs };
     },
-    updatePlugin: async () => ({ state: 'current', currentVersion: '0.9.22', latestVersion: '0.9.22' }),
+    updatePlugin: async () => ({ state: 'current', currentVersion: '0.9.23', latestVersion: '0.9.23' }),
     report: () => {},
   };
   window.__agPulseI18nFactory = (${extract(i18nSrc)});

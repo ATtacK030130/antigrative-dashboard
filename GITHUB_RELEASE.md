@@ -1,23 +1,21 @@
-# Antigrative Dashboard v0.9.22
+# Antigrative Dashboard v0.9.23
 
-Eliminates the `8 MiB` foreground collection limit for ultra-long conversations and fixes `v0.9.20` upgrade / background worker regressions:
+Fixes inline context bar segment visibility after loading context composition, adds standard manifest repository/homepage metadata, and prevents failed/quota-exhausted attempts from spiking context occupancy and trend charts:
 
 ### Fixed & Improved
-- **Removed the `8 MiB` foreground per-conversation limit (`sidecars/panel/trajectory-json.mjs`, `sidecars/panel/trajectory-reader.mjs`, `sidecars/panel/client.mjs`):**
-  - Active conversations (including 900M+ / multi-billion-token sessions) now read directly in foreground without tripping the legacy `8.00 MiB` retained-fields wall, preserving 2-second incremental tail polling and full subagent aggregation.
-  - Inactive cached conversation prefixes remain bounded by a `32 MiB` LRU cache (`maxCachedEntries = 4`), prompt/tool bodies remain discarded during streaming, and `retryInfos[*].usage` now projects only the 3 output token counters needed for retry-scope classification.
-  - Large trajectory/step/metadata RPCs now allow a `60s` socket idle timeout (`120s` wall deadline) instead of timing out at `12s` on massive responses.
-- **Fixed `v0.9.20` upgrade & background worker regressions (`sidecars/panel/disk-statistics.mjs`, `sidecars/panel/usage-disk-worker.mjs`, `sidecars/panel/usage-index.mjs`, `sidecars/panel/background-worker.mjs`, `sidecars/panel/background-statistics.mjs`, `sidecars/panel/store.mjs`):**
-  - Replaced high-frequency `Atomics.wait` yields with `25ms` time-gated yields, eliminating Windows 15.6 ms timer-tick stalls (cutting 16k-step / 4k-request SQLite reduction from `15.0s` to `0.94s`).
-  - Upgraded legacy `schema_version` `.usage-index-v1.sqlite` databases in-place inside SQLite transactions (avoiding Windows `EBUSY` unlink failures when upgrading from `v0.9.15` or earlier) and raised worker heap budgets (`usage-disk-worker` `128 MB`, `background-worker` `160 MB`).
-  - Handled active conversation growth during background step streaming (`steps > expected`) via clean revision restarts instead of immediate aborts, allowed manual refresh to bypass the 5-minute cooldown after `10s`, and prevented transient empty `{}` `GetUserStatus` replies from wiping signed-in identity or cancelling running workers.
-- **Streamlined release workflow (`.github/workflows/release.yml`):** Release tags now run directly on `ubuntu-latest` with version consistency, ZIP/VSIX packaging, and `test_ide.py` / checksum integrity verification so releases are no longer blocked by slow or flaky cloud runners.
+- **Fixed disappearing segmented context bar in inline popover (#34, `compat/inline-widget.cjs`):**
+  - Added `[hidden]{display:none!important}` to the inline widget Shadow DOM stylesheet (matching `sidecars/panel/styles.css`) so hiding `#context-fill` after context composition loads no longer leaves a `height: 100%` block pushing `#context-segments` below the `overflow: hidden` track.
+- **Added `repository` / `homepage` manifest fields and collision docs (#35, `plugin.json`, `README.md`, `README.zh-CN.md`):**
+  - Declared `"repository"` and `"homepage"` pointing to `https://github.com/ATtacK030130/antigrative-dashboard` while keeping `"name": "antigravity-pulse"` for backward compatibility with existing installations, update locks, and local data paths, and documented global `name` uniqueness.
+- **Fixed context occupancy spikes and trend pollution after quota-exhausted / failed requests (#36, `sidecars/panel/context.mjs`, `sidecars/panel/metrics.mjs`, `sidecars/panel/disk-statistics.mjs`, `sidecars/panel/composition.mjs`):**
+  - Non-running conversations ending with a failed attempt that has no valid API `usage` now retain the most recent completed request's API-reported prompt tokens instead of jumping to an inflated pre-request host estimate (unified across both foreground and `DiskStatistics` background worker paths). Host estimates remain used while a request is actively `RUNNING` or before any request completes.
+  - `contextTrendMetrics()` now omits historical and non-running trailing failed host-estimate attempts once any API-reported usage exists, preventing single quota-exhausted spikes from distorting the trend line, peak occupancy KPI, or compaction deltas.
 
 ## Install or update
 
-- **Desktop App:** Download `antigrative-dashboard-0.9.22.zip`, extract it, and run `python manage.py install` (`python3` on Linux/macOS), then fully quit and reopen Antigravity from your shortcut / `Antigravity (Dashboard).app` (or run `python3 manage.py launch --restart`). Existing `v0.9.1+` installations can also update in-app via **⋯ → Check for updates**, then restart Antigravity once.
-- **Standalone IDE:** Download `antigrative-dashboard-ide-0.9.22.vsix` and choose **Install from VSIX…** in the IDE extensions view, then fully quit and reopen the IDE.
-- **CLI:** Extract `antigrative-dashboard-0.9.22.zip` and rerun `python manage.py install-cli` (`python3` on Linux/macOS), including any previously chosen `--language` or `--node` options.
+- **Desktop App:** Download `antigrative-dashboard-0.9.23.zip`, extract it, and run `python manage.py install` (`python3` on Linux/macOS), then fully quit and reopen Antigravity from your shortcut / `Antigravity (Dashboard).app` (or run `python3 manage.py launch --restart`). Existing `v0.9.1+` installations can also update in-app via **⋯ → Check for updates**, then restart Antigravity once.
+- **Standalone IDE:** Download `antigrative-dashboard-ide-0.9.23.vsix` and choose **Install from VSIX…** in the IDE extensions view, then fully quit and reopen the IDE.
+- **CLI:** Extract `antigrative-dashboard-0.9.23.zip` and rerun `python manage.py install-cli` (`python3` on Linux/macOS), including any previously chosen `--language` or `--node` options.
 
 Existing statistics, preferences and IDE extension storage are retained. SHA-256 checksum files accompany both packages.
 
