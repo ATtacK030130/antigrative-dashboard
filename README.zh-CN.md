@@ -7,7 +7,7 @@
 模型选择旁只显示生成速率、缓存和上下文占用；悬停上下文，一并查看消耗预测、周期用量与 5 小时 / 周额度详情。<br>
 缩略信息常驻；鼠标悬停，才展开详细统计。
 
-[![Version 0.9.24](https://img.shields.io/badge/version-0.9.24-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.9.25](https://img.shields.io/badge/version-0.9.25-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.34.0](https://img.shields.io/badge/Antigravity-2.34.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
@@ -16,7 +16,7 @@
 
 </div>
 
-**v0.9.24：** Token 用量卡片新增单击切换「会话平均 / 最新请求」缓存命中率（经 `PreferencesStore` 持久化并联动底栏与侧边栏）；上下文占用趋势图叠加单次缓存命中率曲线、`USER_INPUT` 提问节点与独立明细读数行，长会话默认聚焦最近 64 次并支持按需下发全量历史（上限 2,048 点、常规轮询零膨胀）及滚轮缩放、拖拽/触控板平移；上下文构成弹窗改为打开时按需挂载、关闭即自动销毁 DOM 与全局监听释放资源（#33）。[发布说明](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.24) · [兼容性](COMPATIBILITY.md)。
+**v0.9.25：** 新增面向第三方主题与扩展的运行时集成接口 `window.antigrativeDashboard`（v1）：在不增加插件前端冗余选项的前提下，支持按 `speed` / `cache` / `context` / `quota` 四个模块独立控制显隐（不篡改用户持久化偏好，隐藏额度时跳过悬停刷新，隐藏上下文时自动迁移页脚设置入口）、通过 `setTheme` / `resetTheme` 覆写亮暗主题色及监听 `antigrative-dashboard:ready` / `subscribe` 事件；同时将自动派生的宿主主题变量迁入 Shadow DOM 内部样式层，使第三方主题可直接通过 `[data-ag-pulse-bar]` 覆盖 `--pulse-*` 而无需 `!important`，并开放稳定 `::part()` 钩子（#37）。[接入文档](docs/INTEGRATION.md) · [发布说明](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.25) · [兼容性](COMPATIBILITY.md)。
 
 ## 看看效果
 
@@ -66,7 +66,7 @@
 ## Antigravity IDE
 
 **v0.7.0** 新增反重力自己的独立 IDE 适配。下载发布页的
-`antigrative-dashboard-ide-0.9.24.vsix`，在 IDE 扩展页选择「从 VSIX 安装」。
+`antigrative-dashboard-ide-0.9.25.vsix`，在 IDE 扩展页选择「从 VSIX 安装」。
 仅安装 IDE 的用户也可以使用，无需先装桌面 App。
 
 完全退出 IDE 后，使用带

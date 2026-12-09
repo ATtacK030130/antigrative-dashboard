@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.25 — 2026-12-09
+
+- Third-party integration API `window.antigrativeDashboard` (v1) without adding extra UI options (#37):
+  - Expose frozen `window.antigrativeDashboard` (`version: 1`) and dispatch `antigrative-dashboard:ready` on `window` in `compat/inline-widget.cjs`, cleaned up automatically on `__agPulseDispose`.
+  - Support runtime-only modular visibility overrides (`setVisibility`, `getVisibility`, `getVisibilityOverrides`, `resetVisibility`) for `speed`, `cache`, `context`, and `quota` without mutating user `preferences.json`.
+  - Skip hover `quotaRefresh` when `quota` is hidden, automatically relocate the card settings footer (`#context-footer`) to the last visible card when `context` is hidden, and cleanly collapse the strip host when all three chips are hidden.
+  - Provide `setTheme` / `resetTheme` (supporting `mode`, `common`, `dark`, `light` token maps with CSS injection sanitization) and `getState` / `subscribe`.
+- Zero-`!important` third-party CSS theming & Shadow DOM parts (#37):
+  - Move auto-derived host theme tokens for embedded strips from inline `target.style` into an internal Shadow DOM `<style data-ag-pulse-theme-vars>` in `compat/theme.cjs`, allowing external stylesheets targeting `[data-ag-pulse-bar]` to override any `--pulse-*` variable cleanly without `!important` (inheriting into hover cards and modals, with `data-pulse-theme-rev` sync in `compat/usage-ui.cjs` and `compat/context-ui.cjs`).
+  - Expose stable `::part(bar|chip|speed-chip|cache-chip|context-chip|card|speed-card|cache-card|context-card|footer)` hooks and publish full integration reference in `docs/INTEGRATION.md`.
+
 ## 0.9.24 — 2026-12-04
 
 - Token usage card: click-to-toggle session average vs. latest request cache hit rate (#33):

@@ -58,6 +58,46 @@ module.exports = function createAgPulseTheme() {
     }
     return result;
   }
+  const THEME_KEYS=new Set([...Object.keys(palettes.dark),'font','font-mono']);
+  const UNSAFE_CSS=/[;{}<>\\/\n\r\0]|url\s*\(|expression\s*\(|javascript:|@import/i;
+  function sanitizeThemeToken(key,value,{checkSupport=false}={}) {
+    if(typeof value!=='string')return null;
+    const raw=value.replace(/[\r\n\t]+/g,' ').trim();
+    if(!raw||raw.length>240||UNSAFE_CSS.test(raw))return null;
+    if(key==='scheme')return raw==='dark'||raw==='light'?raw:null;
+    if(key==='font'||key==='font-mono')return sanitizeFontFamily(raw);
+    if(raw.length>160)return null;
+    if(checkSupport&&typeof CSS!=='undefined'&&typeof CSS.supports==='function'&&!CSS.supports('color',raw))return null;
+    return raw;
+  }
+  function sanitizeTokenMap(source,options) {
+    if(!source||typeof source!=='object'||Array.isArray(source))return null;
+    const out={};
+    for(const [rawKey,rawVal] of Object.entries(source)){
+      const mapped=rawKey==='fontFamily'?'font':rawKey==='monoFontFamily'?'font-mono':rawKey.replace(/^--pulse-/,'');
+      if(!THEME_KEYS.has(mapped))continue;
+      const clean=sanitizeThemeToken(mapped,rawVal,options);
+      if(clean)out[mapped]=clean;
+    }
+    return Object.keys(out).length?out:null;
+  }
+  function normalizeExternalTheme(value,options={}) {
+    const result={};
+    if(!value||typeof value!=='object'||Array.isArray(value))return result;
+    if(['dark','light','auto','system'].includes(value.mode))result.mode=value.mode==='system'?'auto':value.mode;
+    const flat={};
+    for(const [k,v] of Object.entries(value)){
+      if(k==='mode'||k==='dark'||k==='light'||k==='common')continue;
+      flat[k]=v;
+    }
+    const common=sanitizeTokenMap({...flat,...(value.common&&typeof value.common==='object'&&!Array.isArray(value.common)?value.common:{})},options);
+    if(common)result.common=common;
+    for(const mode of ['dark','light']){
+      const tokens=sanitizeTokenMap(value[mode],options);
+      if(tokens)result[mode]=tokens;
+    }
+    return result;
+  }
   const luminance=rgb=>rgb.map(value=>{value/=255;return value<=.04045?value/12.92:((value+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
   const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
   const mix=(a,b,amount)=>a.map((value,i)=>Math.round(value+(b[i]-value)*amount));
@@ -66,7 +106,8 @@ module.exports = function createAgPulseTheme() {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const canvas = document.createElement('canvas'); canvas.width=canvas.height=1;
     const context = canvas.getContext('2d', { willReadFrequently:true });
-    let stopped=false,hostTheme={},lastSig=null;
+    let stopped=false,hostTheme={},externalTheme={},lastSig=null,rev=0,shadowStyle=null;
+    const appliedOverrides=new Set();
     function rgb(color) {
       if (!color || !context || !CSS.supports('color',color)) return null;
       context.clearRect(0,0,1,1); context.fillStyle='transparent';context.fillStyle=color; context.fillRect(0,0,1,1);
@@ -194,7 +235,7 @@ module.exports = function createAgPulseTheme() {
     }
     function update() {
       if (stopped) return;
-      const theme=resolve();
+      const theme=(externalTheme.mode==='dark'||externalTheme.mode==='light')?externalTheme.mode:resolve();
       if (target.dataset.pulseTheme!==theme) target.dataset.pulseTheme=theme;
       const values=surfaceColors(theme);
       const surfaces=[values.card||palettes[theme].card,values.background||palettes[theme].background,values.control||palettes[theme].control].map(rgb);
@@ -204,17 +245,59 @@ module.exports = function createAgPulseTheme() {
       // Severity text must also remain readable on custom surfaces.
       if(values.card)for(const key of ['success','warning','danger'])values[key]=readableColor(rgb(palettes[theme][key]),surfaces);
       const fonts=resolvedFonts();
-      for(const key of Object.keys(palettes[theme])){
-        const property='--pulse-'+key,value=values[key];
-        if(value){if(target.style.getPropertyValue(property)!==value)target.style.setProperty(property,value);}
-        else if(target.style.getPropertyValue(property))target.style.removeProperty(property);
+      const overrides={};
+      for(const map of [externalTheme.common,externalTheme[theme]]){
+        if(!map)continue;
+        for(const [k,v] of Object.entries(map)){
+          const resolved=k==='font'?withFontFallback(v,false):k==='font-mono'?withFontFallback(v,true):v;
+          if(resolved)overrides[k]=resolved;
+        }
       }
-      for(const [property,value] of [['--pulse-font',fonts.font],['--pulse-font-mono',fonts.fontMono]]){
-        if(value){if(target.style.getPropertyValue(property)!==value)target.style.setProperty(property,value);}
-        else if(target.style.getPropertyValue(property))target.style.removeProperty(property);
+      if(embedded&&target.shadowRoot){
+        // Keep auto-derived host tokens inside the shadow tree so outer CSS
+        // targeting [data-ag-pulse-bar] overrides --pulse-* without !important.
+        const autoDecls=[];
+        for(const key of Object.keys(palettes[theme])){
+          if(values[key])autoDecls.push(`--pulse-${key}:${values[key]}`);
+        }
+        if(fonts.font)autoDecls.push(`--pulse-font:${fonts.font}`);
+        if(fonts.fontMono)autoDecls.push(`--pulse-font-mono:${fonts.fontMono}`);
+        const rule=autoDecls.length?`:host([data-pulse-theme="${theme}"]){${autoDecls.join(';')}}`:'';
+        if(!shadowStyle||!shadowStyle.isConnected){
+          shadowStyle=target.shadowRoot.querySelector('style[data-ag-pulse-theme-vars]');
+          if(!shadowStyle){shadowStyle=document.createElement('style');shadowStyle.setAttribute('data-ag-pulse-theme-vars','');target.shadowRoot.append(shadowStyle);}
+        }
+        if(shadowStyle.textContent!==rule)shadowStyle.textContent=rule;
+        for(const prop of [...appliedOverrides]){
+          const key=prop.slice(8);
+          if(!Object.hasOwn(overrides,key)){
+            if(target.style.getPropertyValue(prop))target.style.removeProperty(prop);
+            appliedOverrides.delete(prop);
+          }
+        }
+        for(const [key,value] of Object.entries(overrides)){
+          const prop='--pulse-'+key;
+          if(target.style.getPropertyValue(prop)!==value)target.style.setProperty(prop,value);
+          appliedOverrides.add(prop);
+        }
+      }else{
+        for(const key of Object.keys(palettes[theme])){
+          const property='--pulse-'+key,value=Object.hasOwn(overrides,key)?overrides[key]:values[key];
+          if(value){if(target.style.getPropertyValue(property)!==value)target.style.setProperty(property,value);}
+          else if(target.style.getPropertyValue(property))target.style.removeProperty(property);
+        }
+        for(const [key,fallback] of [['font',fonts.font],['font-mono',fonts.fontMono]]){
+          const property='--pulse-'+key,value=Object.hasOwn(overrides,key)?overrides[key]:fallback;
+          if(value){if(target.style.getPropertyValue(property)!==value)target.style.setProperty(property,value);}
+          else if(target.style.getPropertyValue(property))target.style.removeProperty(property);
+        }
       }
-      const nextSig=JSON.stringify([theme,values.background,values.card,values.accent,fonts.font,fonts.fontMono]);
-      if(lastSig!==null&&lastSig!==nextSig){lastSig=nextSig;onChange?.(theme);}else lastSig=nextSig;
+      const nextSig=JSON.stringify([theme,values.background,values.card,values.foreground,values.accent,fonts.font,fonts.fontMono,overrides]);
+      if(lastSig!==null&&lastSig!==nextSig){
+        lastSig=nextSig;
+        if(embedded)target.dataset.pulseThemeRev=String(++rev);
+        onChange?.(theme);
+      }else lastSig=nextSig;
       return theme;
     }
     const observer=new MutationObserver(update);
@@ -227,7 +310,13 @@ module.exports = function createAgPulseTheme() {
     // Catch stylesheet replacement and reparented composers without observing chat text.
     const timer=setInterval(update,1500);
     update();
-    return { update, setHostTheme(value) { hostTheme=normalizeHostTheme(value);return update(); }, dispose() { stopped=true;observer.disconnect();media.removeEventListener('change',update);clearInterval(timer); } };
+    return {
+      update,
+      setHostTheme(value) { hostTheme=normalizeHostTheme(value);return update(); },
+      setExternalTheme(value) { externalTheme=normalizeExternalTheme(value,{checkSupport:true});return update(); },
+      getTheme() { return target.dataset.pulseTheme||resolve(); },
+      dispose() { stopped=true;observer.disconnect();media.removeEventListener('change',update);clearInterval(timer); },
+    };
   }
-  return { css, shadowCss, attach, normalizeHostTheme };
+  return { css, shadowCss, attach, normalizeHostTheme, normalizeExternalTheme, THEME_KEYS:[...THEME_KEYS] };
 };

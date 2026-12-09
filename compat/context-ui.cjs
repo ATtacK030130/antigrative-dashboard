@@ -1101,7 +1101,7 @@ module.exports = function createContextInspector({ root, language, setMarkup, on
     const themeObserver = new MutationObserver(() => {
       if (session === api) syncTheme();
     });
-    if (root.host) themeObserver.observe(root.host, { attributes: true, attributeFilter: ['data-pulse-theme', 'style'] });
+    if (root.host) themeObserver.observe(root.host, { attributes: true, attributeFilter: ['data-pulse-theme', 'data-pulse-theme-rev', 'style'] });
 
     function destroy(restoreFocus = false) {
       if (session !== api) return;

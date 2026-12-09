@@ -709,7 +709,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   // CSS surfaces update immediately; JS model colors must follow in the same
   // theme change, rather than waiting for the next metrics poll.
   const themeObserver=new MutationObserver(()=>{if(!disposed&&value&&dialog.open){const key=contentKey(value);if(key!==lastKey){lastKey=key;render({preserveHover:true});}}});
-  if(root.host)themeObserver.observe(root.host,{attributes:true,attributeFilter:['data-pulse-theme','style']});
+  if(root.host)themeObserver.observe(root.host,{attributes:true,attributeFilter:['data-pulse-theme','data-pulse-theme-rev','style']});
   return {
     open(data,trigger){
       if(!data||disposed)return;

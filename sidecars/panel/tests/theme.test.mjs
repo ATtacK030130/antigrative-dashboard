@@ -51,3 +51,25 @@ test('font family settings are sanitized across config keys and block CSS inject
   assert.deepEqual(await readHostTheme({read:async()=>JSON.stringify(config)}),{fontFamily:"'Maple Mono'",monoFontFamily:"'Fira Code'"});
   assert.deepEqual(await readHostTheme({read:async()=>JSON.stringify({userSettings:{uiFontFamily:'Segoe UI',editorFontFamily:'Cascadia Mono'}})}),{fontFamily:"'Segoe UI'",monoFontFamily:"'Cascadia Mono'"});
 });
+
+test('external theme overrides normalize tokens, aliases and block unsafe CSS values',()=>{
+  assert.deepEqual(theme.normalizeExternalTheme({
+    mode:'system',
+    '--pulse-accent':'#ff6b35',
+    fontFamily:'"JetBrains Mono", sans-serif',
+    monoFontFamily:'Fira Code, monospace',
+    dark:{card:'#12151c','--pulse-border':'rgba(255, 107, 53, 0.35)',scheme:'dark',badKey:'#fff'},
+    light:{card:'#f7f4ee',accent:'oklch(55% 0.18 35)',scheme:'invalid'},
+  }),{
+    mode:'auto',
+    common:{accent:'#ff6b35',font:"'JetBrains Mono', sans-serif",'font-mono':"'Fira Code', monospace"},
+    dark:{card:'#12151c',border:'rgba(255, 107, 53, 0.35)',scheme:'dark'},
+    light:{card:'#f7f4ee',accent:'oklch(55% 0.18 35)'},
+  });
+  for(const bad of ['red;background:url(x)','url(https://evil.test)','expression(1)','@import "x"','javascript:alert(1)','',null,123]){
+    assert.deepEqual(theme.normalizeExternalTheme({card:bad,dark:{accent:bad},light:{foreground:bad}}),{});
+  }
+  for(const empty of [null,undefined,[],false,'dark',{}]){
+    assert.deepEqual(theme.normalizeExternalTheme(empty),{});
+  }
+});
