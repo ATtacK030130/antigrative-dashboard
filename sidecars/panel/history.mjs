@@ -120,10 +120,19 @@ export function shouldKeepSaved(saved, fresh) {
     fresh.requests < saved.requests || fresh.counts?.output < saved.counts?.output);
 }
 
+function restoreCache(saved, fresh) {
+  const latest = fresh.cache?.latestHitRate;
+  // Fill the field missing from old snapshots without replacing their totals
+  // or borrowing a latest rate from a sample with fewer requests.
+  return saved.cache?.latestHitRate == null && saved.requests > 0 && fresh.requests >= saved.requests && number(latest) && latest <= 1
+    ? {...saved.cache,latestHitRate:latest}
+    : saved.cache;
+}
+
 export function reconcileMetrics(saved, fresh, savedAt = null) {
   if (shouldKeepSaved(saved,fresh)) {
     const contextTrend = safeContextTrend(fresh.contextTrend) || safeContextTrend(saved.contextTrend);
-    return {...saved,taskUsage:safeTaskUsage(fresh.taskUsage)||safeTaskUsage(saved.taskUsage),delegatedConversations:fresh.delegatedConversations||saved.delegatedConversations,transcriptStats:fresh.transcriptStats||null,transcriptRestoredFromHistory:false,context:fresh.context || null,...(contextTrend?{contextTrend}:{}),contextRestored:false,
+    return {...saved,cache:restoreCache(saved,fresh),taskUsage:safeTaskUsage(fresh.taskUsage)||safeTaskUsage(saved.taskUsage),delegatedConversations:fresh.delegatedConversations||saved.delegatedConversations,transcriptStats:fresh.transcriptStats||null,transcriptRestoredFromHistory:false,context:fresh.context || null,...(contextTrend?{contextTrend}:{}),contextRestored:false,
       restoredFromHistory:true,savedAt};
   }
   const result = {...fresh,contextRestored:false,transcriptRestoredFromHistory:false,restoredFromHistory:false,
@@ -137,7 +146,7 @@ export function reconcileMetrics(saved, fresh, savedAt = null) {
   // Protect only reduced cache coverage. Current quality reclassification can
   // deliberately reject timing; never revive an older, unvalidated rate.
   if ((fresh.cache?.measuredRequests||0) < (saved.cache?.measuredRequests||0)) {
-    result.cache = saved.cache;
+    result.cache = restoreCache(saved,fresh);
     result.cacheRestoredFromHistory = true;
     result.cacheSavedAt = saved.cacheSavedAt || savedAt;
   }
@@ -180,13 +189,14 @@ export class SessionHistory {
     if (!usableMetrics(metrics)) return null;
     const previous = await this.load(scope,id);
     if(isCurrent()!==true)return null;
-    if (previous && shouldKeepSaved(previous.metrics,metrics)) {
-      // Regression guards protect cumulative TPS/cache. A valid current context
-      // can shrink after compaction; it must still replace the prior snapshot.
-      if (!metrics.context&&!Object.hasOwn(value,'transcriptStats')&&!Object.hasOwn(value,'taskUsage')) return previous;
-      metrics = reconcileMetrics(previous.metrics,metrics,previous.savedAt);
-    } else if (previous) {
-      metrics = reconcileMetrics(previous.metrics,metrics,previous.savedAt);
+    if (previous) {
+      const saved = previous.metrics;
+      const reconciled = reconcileMetrics(saved,metrics,previous.savedAt);
+      // Without fresh context or task data, update only a missing latest rate.
+      if (reconciled.restoredFromHistory&&!metrics.context&&!Object.hasOwn(value,'transcriptStats')&&!Object.hasOwn(value,'taskUsage')) {
+        if (reconciled.cache === saved.cache) return previous;
+        metrics = {...saved,cache:reconciled.cache};
+      } else metrics = reconciled;
     }
     metrics = safeMetrics(metrics,id);
     if (previous && JSON.stringify(previous.metrics) === JSON.stringify(metrics)) return previous;

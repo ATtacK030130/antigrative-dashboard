@@ -32,6 +32,7 @@ function task(current,descendants,{state='ready',subagents=descendants.length,lo
     typeof current[field][key]==='number'?all.reduce((total,speed)=>total+speed[field][key],0):current[field][key]]));
   const tokens=sum('tokens'),cache=sum('cache');
   cache.hitRate=cache.inputTokens?cache.cachedTokens/cache.inputTokens:null;
+  delete cache.latestHitRate;
   return {...current,taskUsage:{tokens,cache,ownTokens:current.tokens.totalTokens,
     subagentTokens:loadedSubagents?descendants.reduce((total,speed)=>total+speed.tokens.totalTokens,0):0,
     subagents,loadedSubagents,state,complete:state==='ready'}};
@@ -186,7 +187,19 @@ try {
       snapshots[ids.root]=task(own,[child,leaf]);
       await expectText('cache-coverage','12,600');await expectText('task-subagents','7,100 toks');
       await expectText(inline?'cache-total':'strip-cache-total','12.6K tok');
-      await expectText(inline?'cache-detail-rate':'cache-rate','67.6%');
+      const rateId=inline?'cache-detail-rate':'cache-rate',stripRateId=inline?'cache-rate':'strip-cache';
+      const ratePill=scope.locator('#'+rateId);
+      await expectText(rateId,'均 67.6%');await expectText(stripRateId,'67.6%');
+      assert.equal(await ratePill.getAttribute('aria-pressed'),'false');
+      assert.match(await ratePill.getAttribute('title'),/任务加权平均：67\.6% · 主会话最新请求：80\.0%/);
+      await ratePill.click();
+      await expectText(rateId,'最新 80.0%');await expectText(stripRateId,'80.0%');
+      assert.equal(await ratePill.getAttribute('aria-pressed'),'true');
+      assert.equal(preference.cacheRateMode,'latest');
+      assert.match(await cacheChip.getAttribute('title'),/主会话最新请求：80\.0% · 任务加权平均：67\.6%/);
+      await ratePill.click();
+      await expectText(rateId,'均 67.6%');await expectText(stripRateId,'67.6%');
+      assert.equal(preference.cacheRateMode,'avg');
       await expectText('cache-read','7.5K');await expectText('cache-read-unit',' toks');
       await expectText('cache-miss','3.5K');await expectText('cache-miss-unit',' toks');
       await expectText('cache-write','100 toks');
@@ -235,7 +248,7 @@ try {
       await navigate(ids.child);await expectText('cache-coverage','7,100');
       await expectText('task-own','5,900 toks');await expectText('task-subagents','1,200 toks');
       await expectText('task-subagents-label','Subagents (1)');
-      await expectText(inline?'cache-detail-rate':'cache-rate','57.4%');await expectOwn(child);
+      await expectText(rateId,'Avg 57.4%');await expectOwn(child);
       await navigate(ids.leaf);await expectText('cache-coverage','1,200');await openCache();
       assert.equal(await scope.locator('#task-own-row').isVisible(),false);
       assert.equal(await scope.locator('#task-subagents-row').isVisible(),false);

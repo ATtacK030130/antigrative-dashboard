@@ -597,10 +597,9 @@ function render() {
   const usage=taskUsage||speed,cache=usage?.cache;
   const currentOnly=!collectionLimited&&!collectionProcessing&&taskUsage?.state==='partial'&&taskUsage.loadedSubagents===0;
   const cacheTab=$('cache-tab');
-  const cacheAttr=(name,value)=>{if(value===null){if(cacheTab.hasAttribute(name))cacheTab.removeAttribute(name);}else if(cacheTab.getAttribute(name)!==value)cacheTab.setAttribute(name,value);};
-  cacheAttr('data-task-current-only',currentOnly?'true':null);
-  cacheAttr('aria-label',currentOnly?t('taskCurrentOnly'):null);
-  cacheAttr('title',currentOnly?t('taskCurrentOnly'):null);
+  const setAttr=(el,name,value)=>{if(el&&el.getAttribute(name)!==value){if(value===null)el.removeAttribute(name);else el.setAttribute(name,value);}};
+  setAttr(cacheTab,'data-task-current-only',currentOnly?'true':null);
+  setAttr(cacheTab,'aria-label',currentOnly?t('taskCurrentOnly'):null);
   const context=speed?.context,hasCapacity=typeof context?.usedFraction==='number';
   const transcript=speed?.transcriptStats;
   const trendCompactions=typeof speed?.contextTrend?.totalCompactions==='number'&&speed.contextTrend.totalCompactions>0?speed.contextTrend.totalCompactions:null;
@@ -628,24 +627,23 @@ function render() {
   }
   renderPanelContextInspector(speed, snapshot.contextComposition || null, hasCapacity);
   if(hasCapacity){$('context-track').setAttribute('aria-valuenow',String(Math.min(100,context.usedFraction*100)));$('context-track').setAttribute('aria-valuemin','0');$('context-track').setAttribute('aria-valuemax','100');}else $('context-track').removeAttribute('aria-valuenow');
-  const setTip=(el,tip)=>{if(!el)return;if(tip===null){if(el.hasAttribute('title'))el.removeAttribute('title');}else if(el.getAttribute('title')!==tip)el.setAttribute('title',tip);};
+  const setTip=(el,tip)=>setAttr(el,'title',tip);
   const latestHit=typeof speed?.cache?.latestHitRate==='number'&&Number.isFinite(speed.cache.latestHitRate)?speed.cache.latestHitRate:null;
   const avgHit=typeof cache?.hitRate==='number'&&Number.isFinite(cache.hitRate)?cache.hitRate:null;
-  const canToggleRate=!taskUsage&&latestHit!==null&&avgHit!==null;
-  const showLatest=canToggleRate?cacheRateMode.mode==='latest':(!taskUsage&&latestHit!==null&&avgHit===null);
+  const canToggleRate=latestHit!==null&&avgHit!==null;
+  const showLatest=latestHit!==null&&(avgHit===null||cacheRateMode.mode==='latest');
   const stripHit=showLatest?latestHit:avgHit;
   text('strip-cache',percent(stripHit));
   const ratePill=$('cache-rate');
   text('cache-rate',canToggleRate?t(showLatest?'cacheLatestPill':'cacheAvgPill',{rate:percent(stripHit)}):percent(stripHit));
-  if(ratePill){
-    ratePill.disabled=!canToggleRate;
-    if(canToggleRate)ratePill.setAttribute('aria-pressed',String(showLatest));
-    else ratePill.removeAttribute('aria-pressed');
-  }
-  const detailTip=canToggleRate?t(showLatest?'cacheRateLatestTip':'cacheRateAvgTip',{latest:percent(latestHit),avg:percent(avgHit)}):null;
-  setTip(ratePill,detailTip);
-  const chipTip=canToggleRate?t('cacheRateTip',{latest:percent(latestHit),avg:percent(avgHit)}):null;
-  if(!currentOnly)setTip(cacheTab,chipTip);
+  ratePill?.toggleAttribute('disabled',!canToggleRate);
+  setAttr(ratePill,'aria-pressed',canToggleRate?String(showLatest):null);
+  const hits={latest:percent(latestHit),avg:percent(avgHit)};
+  const taskAverage=taskUsage?.loadedSubagents>0;
+  const detailTipKey=showLatest?(taskAverage?'cacheTaskRateLatestTip':'cacheRateLatestTip'):(taskAverage?'cacheTaskRateAvgTip':'cacheRateAvgTip');
+  setTip(ratePill,canToggleRate?t(detailTipKey,hits):null);
+  const chipTip=canToggleRate?t(taskAverage?'cacheTaskRateTip':'cacheRateTip',hits):null;
+  setTip(cacheTab,currentOnly?t('taskCurrentOnly'):chipTip);
   const tokens=usage?.tokens || cache;
   // Coverage remains available in raw statistics and documented separately.
   const hasTotal=tokens?.measuredRequests&&Number.isSafeInteger(tokens.totalTokens)&&tokens.totalTokens>=0;

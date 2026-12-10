@@ -1396,7 +1396,6 @@ module.exports = function installAgPulseInlineWidget() {
     const cacheLabel=collectionActive?t(processing?'collectionProcessing':'collectionLimited'):currentOnly?t('taskCurrentOnly'):t('cacheTitle');
     attribute(cacheChip,'data-task-current-only',currentOnly?'true':null);
     attribute(cacheChip,'aria-label',cacheLabel);
-    attribute(cacheChip,'title',collectionActive||currentOnly?cacheLabel:null);
     attribute(cacheChip,'aria-busy',processing?'true':null);
     const collectionLabel=root.querySelector('.collection-label'),collectionText=t(processing?'collectionProcessing':'collectionLimited');
     if(collectionLabel.textContent!==collectionText)collectionLabel.textContent=collectionText;
@@ -1520,20 +1519,22 @@ module.exports = function installAgPulseInlineWidget() {
     const usage=taskUsage||speed,cache=usage?.cache;
     const latestHit=typeof speed?.cache?.latestHitRate==='number'&&Number.isFinite(speed.cache.latestHitRate)?speed.cache.latestHitRate:null;
     const avgHit=typeof cache?.hitRate==='number'&&Number.isFinite(cache.hitRate)?cache.hitRate:null;
-    const canToggleRate=!taskUsage&&latestHit!==null&&avgHit!==null;
-    const showLatest=canToggleRate?cacheRateMode.mode==='latest':(!taskUsage&&latestHit!==null&&avgHit===null);
+    const canToggleRate=latestHit!==null&&avgHit!==null;
+    const showLatest=latestHit!==null&&(avgHit===null||cacheRateMode.mode==='latest');
     const stripHit=showLatest?latestHit:avgHit;
     text('cache-rate',pct(stripHit));
     const detailPill=$('cache-detail-rate');
     text('cache-detail-rate',canToggleRate?t(showLatest?'cacheLatestPill':'cacheAvgPill',{rate:pct(stripHit)}):pct(stripHit));
     if(detailPill){
-      detailPill.disabled=!canToggleRate;
+      detailPill.toggleAttribute('disabled',!canToggleRate);
       attribute(detailPill,'aria-pressed',canToggleRate?String(showLatest):null);
     }
-    const detailTip=canToggleRate?t(showLatest?'cacheRateLatestTip':'cacheRateAvgTip',{latest:pct(latestHit),avg:pct(avgHit)}):null;
-    attribute(detailPill,'title',detailTip);
-    const chipTip=canToggleRate?t('cacheRateTip',{latest:pct(latestHit),avg:pct(avgHit)}):null;
-    if(!collectionActive&&!currentOnly)attribute(cacheChip,'title',chipTip);
+    const hits={latest:pct(latestHit),avg:pct(avgHit)};
+    const taskAverage=taskUsage?.loadedSubagents>0;
+    const detailTipKey=showLatest?(taskAverage?'cacheTaskRateLatestTip':'cacheRateLatestTip'):(taskAverage?'cacheTaskRateAvgTip':'cacheRateAvgTip');
+    attribute(detailPill,'title',canToggleRate?t(detailTipKey,hits):null);
+    const chipTip=canToggleRate?t(taskAverage?'cacheTaskRateTip':'cacheRateTip',hits):null;
+    attribute(cacheChip,'title',collectionActive||currentOnly?cacheLabel:chipTip);
     const tokens=usage?.tokens || cache;
     // Keep coverage in the data model; the compact card shows readable counters.
     const hasTotal=tokens?.measuredRequests&&Number.isSafeInteger(tokens.totalTokens)&&tokens.totalTokens>=0;

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix the cache hit rate toggle for sessions with subagents: show the task weighted average or the main conversation's latest request, with both scopes labeled in the tooltip (#33).
+- Fill in missing latest-request cache hit rates when refreshing older history without replacing the saved cumulative totals (#33).
+
 ## 0.9.25 — 2026-12-09
 
 - Third-party integration API `window.antigrativeDashboard` (v1) without adding extra UI options (#37):

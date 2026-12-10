@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { SessionHistory } from '../history.mjs';
+import { SessionHistory, reconcileMetrics } from '../history.mjs';
 import { MetricsStore } from '../store.mjs';
 import { trajectoryMetrics } from '../metrics.mjs';
 import { serverFromDiscovery } from '../client.mjs';
@@ -36,6 +36,36 @@ test('empty or regressing backend results cannot overwrite useful history; newer
   n=1;assert.equal((await store.snapshot({conversationId:id,force:true})).speed.requests,2);
   n=3;const updated=await store.snapshot({conversationId:id,force:true});assert.equal(updated.speed.requests,3);assert.equal(updated.speed.restoredFromHistory,false);
   assert.equal((await history.load(scope('a@example.test'),id)).metrics.requests,3);
+});
+
+test('cache rollback fills a missing latest rate without replacing aggregate totals',()=>{
+  const saved=trajectoryMetrics(raw(2));
+  saved.cache={...saved.cache,hitRate:.8,latestHitRate:null};
+  const fewer=trajectoryMetrics(raw(1));
+  assert.equal(reconcileMetrics(saved,fewer).cache.latestHitRate,null);
+  const fresh={...saved,cache:fewer.cache};
+  const reconciled=reconcileMetrics(saved,fresh);
+  assert.equal(reconciled.restoredFromHistory,false);
+  assert.equal(reconciled.cacheRestoredFromHistory,true);
+  assert.deepEqual(reconciled.cache,{...saved.cache,latestHitRate:0});
+});
+
+test('a partial refresh writes the missing latest cache rate to older history',async t=>{
+  const {history}=await fixture(t),a=scope('a');
+  const saved=trajectoryMetrics(raw(2));
+  saved.cache={...saved.cache,hitRate:.8,latestHitRate:null};
+  const file=history.file(a,id);
+  await history.save(a,id,saved);
+  const legacy=JSON.parse(await readFile(file,'utf8'));
+  delete legacy.metrics.cache.latestHitRate;
+  await writeFile(file,JSON.stringify(legacy));
+  const fresh={...trajectoryMetrics(raw(2)),complete:false,context:null};
+  delete fresh.transcriptStats;
+  delete fresh.taskUsage;
+  await history.save(a,id,fresh);
+  const restored=(await history.load(a,id)).metrics;
+  assert.equal(restored.complete,true);
+  assert.deepEqual(restored.cache,{...legacy.metrics.cache,latestHitRate:0});
 });
 
 test('corrected IDE response deduplication replaces old zero-cache history and survives restart',async t=>{
