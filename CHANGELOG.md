@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.26 — 2026-12-10
 
 - Fix the cache hit rate toggle for sessions with subagents: show the task weighted average or the main conversation's latest request, with both scopes labeled in the tooltip (#33).
 - Fill in missing latest-request cache hit rates when refreshing older history without replacing the saved cumulative totals (#33).

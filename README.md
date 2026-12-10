@@ -7,7 +7,7 @@
 Token throughput, cache hits and context usage in the model selector row. Hover over context for pace forecasts, window usage and five-hour / weekly quotas too.<br>
 Keep the summary visible. Hover for the details.
 
-[![Version 0.9.25](https://img.shields.io/badge/version-0.9.25-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.9.26](https://img.shields.io/badge/version-0.9.26-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.34.0](https://img.shields.io/badge/Antigravity-2.34.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
@@ -15,6 +15,8 @@ Keep the summary visible. Hover for the details.
 [Preview](#preview) · [IDE](#antigravity-ide) · [CLI](#antigravity-cli-status-line) · [Install](#install) · [Enable or remove](#plug-and-unplug) · [Compatibility](#compatibility) · [FAQ](#faq) · [中文](README.zh-CN.md)
 
 </div>
+
+**v0.9.26:** Fixes the cache hit rate toggle for sessions with subagents and fills in missing latest-request rates in older history on refresh (#33). [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.26).
 
 **v0.9.25:** Adds the `window.antigrativeDashboard` v1 runtime integration API (`setVisibility` for independent `speed` / `cache` / `context` / `quota` control, `setTheme` / `resetTheme`, `subscribe`, and the `antigrative-dashboard:ready` event) without adding extra UI clutter, moves auto-derived Shadow DOM theme tokens into an internal stylesheet so third-party themes can override `--pulse-*` on `[data-ag-pulse-bar]` without `!important`, and exposes stable `::part()` hooks (#37). [Integration guide](docs/INTEGRATION.md) · [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.25) · [Compatibility](COMPATIBILITY.md).
 
@@ -70,7 +72,7 @@ Keep the summary visible. Hover for the details.
 ## Antigravity IDE
 
 **v0.7.0** adds a separate VSIX for Google's own standalone IDE. Download
-`antigrative-dashboard-ide-0.9.25.vsix` from the release and choose **Install from VSIX…**
+`antigrative-dashboard-ide-0.9.26.vsix` from the release and choose **Install from VSIX…**
 in the IDE's Extensions view. No desktop App installation is required.
 
 Fully quit the IDE, then start it with
