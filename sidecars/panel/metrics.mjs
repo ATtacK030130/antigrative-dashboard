@@ -58,6 +58,10 @@ function unionSeconds(intervals) {
   return total / 1000;
 }
 
+const stepType = step => String(step?.type || '').replace(/^CORTEX_STEP_TYPE_/, '');
+const compactionStep = step => ['COMPACTION', 'CONTEXT_COMPACTION'].includes(stepType(step));
+const stepTime = step => step?.metadata?.completedAt || step?.metadata?.startedAt || step?.metadata?.createdAt || null;
+
 export function trajectoryMetrics(response, storage = null) {
   const trajectory = response.trajectory || {};
   const generators = trajectory.generatorMetadata || [];
@@ -72,12 +76,27 @@ export function trajectoryMetrics(response, storage = null) {
   const tokens = { inputTokens:0, cachedTokens:0, cacheWriteTokens:0, uncachedTokens:0, outputTokens:0,
     measuredRequests:0, inputRequests:0, outputRequests:0, missingInputRequests:0, missingOutputRequests:0,
     uncachedRequests:0, cachedRequests:0, cacheWriteRequests:0 };
-  let lastChat = null, lastActualChat = null;
+  let lastChat = null, lastActualChat = null, lastNonCompactionChat = null, lastUnlinked = null, afterCompaction = false;
+  let compactionIndex = -1, compactionTime = null;
+  // A generic CHECKPOINT is not evidence that the context was compressed.
+  // Iterate sequentially to avoid an indexed SQL lookup per disk-backed step.
+  if (!isRunningStatus(response.status)) for (const [i, step] of steps.entries()) {
+    if (compactionStep(step)) { compactionIndex = i; compactionTime = stepTime(step); }
+  }
   for (const [index, generator] of generators.entries()) {
     const chat = generator?.chatModel;
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
       lastChat = chat;
       if (hasActualContextUsage(chat)) lastActualChat = chat;
+      if (compactionIndex >= 0) {
+        const linked = (generator.stepIndices || []).filter(i => Number.isInteger(i) && i >= 0 && i < steps.length);
+        const ordinary = linked.filter(i => !compactionStep(steps[i]) && stepType(steps[i]) !== 'CHECKPOINT');
+        if (ordinary.length || !linked.length) {
+          lastNonCompactionChat = chat;
+          if (ordinary.some(i => i > compactionIndex)) afterCompaction = true;
+          if (!linked.length) lastUnlinked = chat;
+        }
+      }
     }
     if (!chat?.usage) continue;
     const usage = chat.usage;
@@ -182,9 +201,16 @@ export function trajectoryMetrics(response, storage = null) {
   // carries only a pre-request host estimate (no valid API usage), retain the
   // most recent completed request's API-reported context instead of jumping to
   // the inflated pre-request estimate.
-  const contextChat = lastChat && !hasActualContextUsage(lastChat) && lastHasHostEstimate && !isRunningStatus(response.status) && lastActualChat
-    ? lastActualChat
-    : lastChat;
+  // An unlinked request can supersede the estimate if it is newer. If the
+  // latest ordinary request is unlinked and undated, its order is unknown.
+  const unlinkedTime = Date.parse(lastUnlinked?.chatStartMetadata?.createdAt);
+  const afterByTime = unlinkedTime > Date.parse(compactionTime);
+  const unknownOrder = lastUnlinked && lastUnlinked === lastNonCompactionChat && !(unlinkedTime <= Date.parse(compactionTime));
+  const postCompaction = compactionIndex >= 0 && !afterCompaction && !afterByTime && !unknownOrder && lastNonCompactionChat !== null;
+  const contextChat = postCompaction ? lastNonCompactionChat
+    : lastChat && !hasActualContextUsage(lastChat) && lastHasHostEstimate && !isRunningStatus(response.status) && lastActualChat
+      ? lastActualChat
+      : lastChat;
   let lastActiveMs = NaN;
   const considerTime = value => {
     if (typeof value !== 'string') return;
@@ -221,6 +247,7 @@ export function trajectoryMetrics(response, storage = null) {
       model: contextChat?.modelDisplayName || contextChat?.responseModel || String(contextChat?.model || ''),
       sampledAt: contextChat?.chatStartMetadata?.createdAt,
     }),
+    ...(postCompaction ? { postCompaction: `${compactionIndex}:${compactionTime ?? ''}` } : {}),
     contextTrend: contextTrendMetrics(steps, generators, { status: response.status }),
     complete: Number(response.numTotalGeneratorMetadata ?? generators.length) === generators.length,
   };

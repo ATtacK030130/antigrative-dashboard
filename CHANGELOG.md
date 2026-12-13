@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.27 — 2026-12-13
+
+- Bypass the host-generated agy-node.cmd on affected Windows installations with non-ASCII paths. Report wrapper diagnostics in manage.py status and retain the direct runtime on subsequent updates (#42).
+
+- Restore independent statistics in a Side Question (`/btw`) when its pane ID is available from React but missing from the DOM. Never substitute the main conversation's statistics (#39).
+- Refresh the context meter after explicit host compaction, without waiting for the next model request. Label the host reading as estimated until a newer request supplies usage (#41).
+
 ## 0.9.26 — 2026-12-10
 
 - Fix the cache hit rate toggle for sessions with subagents: show the task weighted average or the main conversation's latest request, with both scopes labeled in the tooltip (#33).

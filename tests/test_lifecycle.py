@@ -29,6 +29,55 @@ class LifecycleTests(unittest.TestCase):
         self.context.start()
         self.addCleanup(self.context.stop)
 
+    def test_windows_unicode_runtime_bypasses_host_wrapper_without_modifying_it(self):
+        profile = self.home / '用户' / 'Antigravity'
+        shim = profile / 'bin/agy-node.cmd'
+        shim.parent.mkdir(parents=True)
+        app = self.home / '用户' / 'Custom App' / 'resources/app.asar'
+        app.parent.mkdir(parents=True)
+        app.write_bytes(b'host')
+        exe = app.parent.parent / 'Antigravity.exe'
+        exe.write_bytes(b'fixture')
+        original = f'@echo off\nset ELECTRON_RUN_AS_NODE=1\n"{exe}" %*\n'.encode()
+        shim.write_bytes(original)
+        manifest = 'sidecars/panel/sidecar.json'
+        with patch.object(manager, 'APP', app), patch.dict(manager._paths, profile=profile), \
+                patch.object(manager.sys, 'platform', 'win32'):
+            manager.install(panel_only=True)
+            config = manager.json_read(self.plugin / manifest)
+            self.assertEqual(config['command'], str(exe))
+            self.assertEqual(config['env']['ELECTRON_RUN_AS_NODE'], '1')
+            self.assertEqual(config['args'], ['main.mjs'])
+            self.assertEqual(manager.json_read(ROOT / manifest)['command'], 'node')
+            self.assertEqual(shim.read_bytes(), original)
+            with patch('builtins.print') as output:
+                manager.status()
+            report = json.loads(output.call_args.args[0])['sidecarLaunch']
+            self.assertTrue(report['directElectron'])
+            self.assertTrue(report['wrapperHasNonAscii'])
+            self.assertTrue(report['wrapperHasBareLF'])
+            self.assertNotIn('warning', report)
+            # A manual ASCII workaround or a missing shim must not mask a risky path.
+            shim.unlink()
+            manager.install(panel_only=True)
+            self.assertEqual(manager.json_read(self.plugin / manifest)['command'], str(exe))
+            exe.unlink()
+            self.assertIn('warning', manager.windows_sidecar_launch(app, profile))
+
+    def test_ascii_wrapper_with_lf_alone_does_not_change_launch_command(self):
+        profile = self.home / 'profile'
+        shim = profile / 'bin/agy-node.cmd'
+        shim.parent.mkdir(parents=True)
+        shim.write_bytes(b'@echo off\nset ELECTRON_RUN_AS_NODE=1\n')
+        manifest = self.plugin / 'sidecars/panel/sidecar.json'
+        manager.atomic_json(manifest, {'command': 'node'})
+        with patch.object(manager, 'launch_config') as lc:
+            lc.return_value.desktop_executable.return_value = Path('Antigravity.exe')
+            info = manager.windows_sidecar_launch(Path('C:/app/resources/app.asar'), profile, configure=True)
+        self.assertTrue(info['wrapperHasBareLF'])
+        self.assertNotIn('warning', info)
+        self.assertEqual(manager.json_read(manifest), {'command': 'node'})
+
     def test_panel_install_disable_enable_remove_preserves_other_settings(self):
         manager.atomic_json(self.config, {'other': {'keep': 1}, 'plugins': {'other-plugin': {'enabled': True}}})
         manager.install(panel_only=True)

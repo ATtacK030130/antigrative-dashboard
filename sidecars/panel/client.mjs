@@ -370,10 +370,9 @@ export class AntigravityClient {
     } finally {clearTimeout(deadline);clearInterval(watch);res?.destroy();req?.destroy();socksAgent?.destroy();}
   }
 
-  // On-demand single-frame Connect stream reader for contextWindowUsage.
-  // Never called during idle polling; destroys the stream immediately after
-  // receiving the first frame with contextWindowUsage. Non-200/403/404 responses
-  // return null cleanly without invalidating the discovered endpoint.
+  // One-shot Connect stream reader for composition and compaction refresh.
+  // Destroys the stream immediately after the first contextWindowUsage frame.
+  // Non-200/403/404 responses return null without invalidating the endpoint.
   async streamContextWindowUsage(conversationId, { timeoutMs = 12000, maxFrameBytes = 256 * 1024 * 1024 } = {}) {
     if (typeof conversationId !== 'string' || !conversationId.trim()) return null;
     const server = this.server || await this.discover().catch(() => null);

@@ -73,6 +73,39 @@ def launch_config():
     spec.loader.exec_module(module)
     return module
 
+def windows_sidecar_launch(app_asar, profile, configure=False):
+    """Inspect the host's wrapper without executing or modifying it."""
+    manifest = PLUGIN / 'sidecars/panel/sidecar.json'
+    try:
+        content = (profile / 'bin/agy-node.cmd').read_bytes()
+    except OSError:
+        content = None
+    non_ascii = content is not None and not content.isascii()
+    bare_lf = content is not None and b'\n' in content.replace(b'\r\n', b'')
+    executable = launch_config().desktop_executable(app_asar, platform='win32')
+    risk = non_ascii or not str(app_asar.absolute()).isascii()
+    try:
+        config = json_read(manifest)
+    except (OSError, ValueError):
+        if configure:
+            raise
+        config = {}
+    if configure and risk and executable and config.get('command') == 'node':
+        # Keep the release portable. Only specialize this installation's copy.
+        config['command'] = str(executable.absolute())
+        config.setdefault('env', {})['ELECTRON_RUN_AS_NODE'] = '1'
+        atomic_json(manifest, config)
+    command = config.get('command')
+    direct = bool(executable and command and Path(command) == executable.absolute()
+                  and config.get('env', {}).get('ELECTRON_RUN_AS_NODE') == '1')
+    result = {'directElectron': direct, 'wrapperReadable': content is not None,
+              'wrapperHasBareLF': bare_lf, 'wrapperHasNonAscii': non_ascii}
+    if not direct and (risk or (command and command != 'node')):
+        result['warning'] = ('The Windows sidecar may fail to start. Run python manage.py install '
+                             'from the latest ZIP with the correct --app-path, then fully restart Antigravity.')
+    return result
+
+
 def original_for_current(current):
     digest = hashlib.sha256(current).hexdigest()
     if not BACKUPS.exists():
@@ -139,6 +172,12 @@ def install(panel_only=False, legacy_loader=False):
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.log', '.data', 'node_modules', 'data', 'history-v1', 'sdk'))
         else:
             shutil.copy2(source, target)
+    if sys.platform == 'win32':
+        launch_info = windows_sidecar_launch(APP, _paths['profile'], configure=True)
+        if launch_info['directElectron']:
+            print('Using Antigravity directly as the Node runtime to bypass agy-node.cmd.')
+        elif launch_info.get('warning'):
+            print(launch_info['warning'], file=sys.stderr)
     if legacy_loader:
         subprocess.run([sys.executable, str(SOURCE / 'compat' / 'patch-loader.py'), '--apply'], check=True,
                        env={**os.environ, 'AG_PULSE_APP_ASAR': str(APP)})
@@ -307,7 +346,7 @@ def status(explicit_app=False):
     enabled = installed and json_read(CONFIG).get('plugins', {}).get('antigravity-pulse', {}).get('enabled', True)
     health_file = HOME / '.gemini' / 'antigravity' / 'sidecar_data' / 'antigravity-pulse' / 'panel' / 'data' / 'integration-state.json'
     settings = json_read(SETTINGS)
-    app_asar, _ = _resolved_app_and_profile(settings, explicit_app=explicit_app)
+    app_asar, profile = _resolved_app_and_profile(settings, explicit_app=explicit_app)
     lc = launch_config()
     host = lc.inspect_host_archive(app_asar)
     print(json.dumps({'installed': installed, 'enabled': bool(enabled), 'pluginDirectory': str(PLUGIN),
@@ -315,6 +354,7 @@ def status(explicit_app=False):
                       'hostVersion': host['version'],
                       'hostRequiresDebugFlag': host['requiresDebugFlag'],
                       'launchConfiguration': lc.inspect_desktop_launch(home=HOME, local=LOCAL),
+                      **({'sidecarLaunch': windows_sidecar_launch(app_asar, profile)} if sys.platform == 'win32' else {}),
                       'inlineIntegration': json_read(health_file, None),
                       'toolbarAdapterRecoverable': app_asar.exists() and original_for_current(app_asar.read_bytes()) is not None}, indent=2))
 

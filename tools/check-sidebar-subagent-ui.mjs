@@ -141,6 +141,41 @@ try{
    assert.equal(await auxStrip.getAttribute('data-density'),'full');
    await expectPane('main-pane','50.0','12%');
    await page.screenshot({path:join(repo,'.data','issue24-validation',`side-question-both-${lang}.png`)});
+   // A Side Question can publish its ID only on the component that owns the pane.
+   await page.evaluate(()=>{
+    const pane=document.getElementById('aux-pane'),box=pane.querySelector('[data-testid="agent-input-box"]'),key='__reactFiber$fixture';
+    const outside={stateNode:document.getElementById('workspace'),memoizedProps:{cascadeId:ids.main}};
+    window.sideQuestionOwner={memoizedProps:{cascadeId:ids.other},return:outside};
+    pane[key]={stateNode:pane,return:sideQuestionOwner};sideQuestionOwner.child=pane[key];
+    box[key]={stateNode:box,return:{memoizedProps:{cascadeId:undefined},return:pane[key]}};
+    document.getElementById('side-question-view').removeAttribute('data-cascade-id');
+    calls=[];
+   });
+   await page.waitForFunction(()=>calls.some(call=>call.conversationId===ids.other),null,{timeout:2500});
+   await expectMetrics('70.0','46%');
+   await page.evaluate(()=>{
+    const transcript=document.getElementById('side-question-view');
+    const wide=document.createElement('div');wide.id='side-question-over-budget';
+    wide.append(...Array.from({length:128},()=>document.createElement('span')));
+    transcript.after(wide);transcript.remove();sideQuestionOwner.memoizedProps.cascadeId=ids.child;
+   });
+   await expectMetrics('90.0','87%');
+   await page.evaluate(()=>{document.getElementById('side-question-over-budget').remove();sideQuestionOwner.memoizedProps.cascadeId=ids.other;});
+   await expectMetrics('70.0','46%');
+   await page.evaluate(()=>{
+    const pane=document.getElementById('aux-pane'),box=pane.querySelector('[data-testid="agent-input-box"]'),key='__reactFiber$fixture';
+    const oldRoot=sideQuestionOwner.return,newRoot={};
+    oldRoot.stateNode={current:newRoot};
+    window.currentOwner={memoizedProps:{},return:newRoot};
+    currentOwner.child={stateNode:pane,return:currentOwner};
+    box[key].alternate={stateNode:box,return:currentOwner.child};
+   });
+   await expectMetrics('—','—');
+   await page.evaluate(()=>{currentOwner.memoizedProps.cascadeId=ids.child;});
+   await expectMetrics('90.0','87%');
+   await page.evaluate(()=>{currentOwner.memoizedProps.cascadeId=ids.main;});
+   await expectMetrics('—','—');
+   await expectPane('main-pane','50.0','12%');
    // Closing an unresolved/side pane returns to single main composer cleanly.
    await page.evaluate(()=>{document.getElementById('aux-pane').remove();focusMain();});
    await page.waitForFunction(()=>document.querySelectorAll('[data-ag-pulse-bar]').length===1);

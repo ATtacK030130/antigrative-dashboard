@@ -373,6 +373,25 @@ def reject_links(path):
         raise LocationError('Linked runtime paths are unsupported')
 
 
+def preserve_windows_sidecar(target, stage):
+    """Keep the installer-selected runtime without copying old arguments or UI."""
+    relative = 'sidecars/panel/sidecar.json'
+    previous, incoming = target / relative, stage / relative
+    if not previous.is_file() or not incoming.is_file():
+        return
+    check_file_targets(target, [relative])
+    old = json.loads(previous.read_text(encoding='utf-8-sig'))
+    executable = Path(old.get('command') or '')
+    if (not executable.is_absolute() or executable.name.lower() != 'antigravity.exe'
+            or old.get('env', {}).get('ELECTRON_RUN_AS_NODE') != '1' or not executable.is_file()):
+        return
+    new = json.loads(incoming.read_text(encoding='utf-8-sig'))
+    if new.get('command') == 'node':
+        new['command'] = str(executable)
+        new.setdefault('env', {})['ELECTRON_RUN_AS_NODE'] = '1'
+        incoming.write_text(json.dumps(new, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
 def stage_archive(archive, stage, expected_version):
     parent_anchor = DirectoryAnchor(stage.parent)
     if linked(stage):
@@ -817,6 +836,8 @@ def perform(plan, target, updates, progress=None):
             stage_archive(archive, stage, latest)
             if validate_target(target) != current:
                 raise ValueError('Installed version changed')
+            if os.name == 'nt':
+                preserve_windows_sidecar(target, stage)
             backup = updates / ('backup-' + str(uuid.uuid4()))
             install_staged(stage, target, backup, current, latest, progress=progress,
                            strategy='files' if os.name == 'nt' else 'trees')

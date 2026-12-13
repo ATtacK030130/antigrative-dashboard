@@ -4,6 +4,7 @@ import {collectionFailure} from './collection-state.mjs';
 import { createHash } from 'node:crypto';
 import { AntigravityClient, isRestrictedRpcError } from './client.mjs';
 import { quotaMetrics, trajectoryMetrics } from './metrics.mjs';
+import { contextMetrics, isRunningStatus } from './context.mjs';
 import { hostContextUsageMetrics, tokenBaseDrilldownMetrics, combineContextComposition, contextTrendMetrics, safeContextTrend, DEFAULT_TREND_POINTS, MAX_FULL_TREND_POINTS } from './composition.mjs';
 import { SessionHistory, usableMetrics, reconcileMetrics, safeMetrics } from './history.mjs';
 import { TranscriptReader } from './transcript.mjs';
@@ -14,6 +15,7 @@ import {delegatedIds} from './delegation.mjs';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LOCAL_SCOPE = createHash('sha256').update('ag-pulse:local-unauthenticated').digest('hex');
 const BACKGROUND_RECHECK_MS=5*60*1000, BACKGROUND_MANUAL_COOLDOWN_MS=10*1000, DEFAULT_IDENTITY_TTL_MS=3000;
+const COMPACTION_RETRY_MS = [3000, 15000];
 const settledStatus=s=>/IDLE|DONE|COMPLETED|CANCELLED|CANCELED|STOPPED|FAILED|ERROR/.test(String(s||''));
 export class MetricsStore {
   constructor(client = new AntigravityClient(), { history = new SessionHistory(), onTrajectory = null, onBackgroundResult = null, background = undefined, transcripts = new TranscriptReader(), owns=()=>true, maxCachedSessions=32, identityTtlMs=DEFAULT_IDENTITY_TTL_MS } = {}) {
@@ -207,6 +209,7 @@ export class MetricsStore {
       catch(error){if(current()){this.setUsagePersistenceError('background:'+id,true);entry.backgroundUsageComplete=false;throw error;}return;}
     }
     if(!current())return;
+    this.rememberCompaction(entry,result.metrics.postCompaction,fresh.status);
     entry.data={...reconcileMetrics(entry.data,fresh,entry.savedAt||null),...(previousTask?{previousTaskUsage:previousTask}:{}),conversationId:id};entry.collection=null;entry.backgroundRevision=revision;entry.backgroundCheckedAt=Date.now();entry.backgroundCompletedAt=Date.now();entry.backgroundReady=true;entry.updatedAt=Date.now();entry.lastSuccessAt=new Date().toISOString();
     const bgFullTrend=result?.fullContextTrend?safeContextTrend(result.fullContextTrend,{maxPoints:MAX_FULL_TREND_POINTS}):null;
     if(bgFullTrend)this.rememberFullTrend(id,bgFullTrend);
@@ -257,7 +260,8 @@ export class MetricsStore {
       if(this.onTrajectory){try{const result=await this.onTrajectory(scope,id,raw,{isCurrent:current,guardKey:entry});if(current()&&result?.deferred!==true)this.setUsagePersistenceError('foreground:'+id,false);}catch{if(current())this.setUsagePersistenceError('foreground:'+id,true);}}
       if (!current()) throw new Error('后台已重新连接，请等待刷新');
       entry.collection=null;entry.lastSuccessAt=new Date().toISOString();
-      const fresh = trajectoryMetrics(raw);
+      const {postCompaction, ...fresh} = trajectoryMetrics(raw);
+      this.rememberCompaction(entry,postCompaction,fresh.status);
       if (fresh.contextTrend && fresh.contextTrend.totalRequests > fresh.contextTrend.points.length) {
         const fullTrend = contextTrendMetrics(raw?.trajectory?.steps, raw?.trajectory?.generatorMetadata, { maxPoints: MAX_FULL_TREND_POINTS, status: raw?.status });
         this.rememberFullTrend(id, fullTrend);
@@ -293,7 +297,53 @@ export class MetricsStore {
     return entry.pending;
   }
 
-  async contextComposition(id, { force = false, steps = null, requests = null } = {}) {
+  rememberCompaction(entry, key, status) {
+    // A running poll hides any previous estimate without starting the same
+    // compaction budget over if the run produces no newer model request.
+    if (isRunningStatus(status)) return;
+    if (!key) entry.compaction = null;
+    else if (entry.compaction?.key !== key) {
+      const prior = entry.compaction?.sample;
+      entry.compaction = { key, attempts: 0, nextAt: 0, prior };
+    }
+  }
+
+  async refreshCompactedContext(id, entry, speed) {
+    const probe = entry?.compaction;
+    if (!probe || !speed?.context || isRunningStatus(entry.data?.status) || !this.client.streamContextWindowUsage) return null;
+    if (probe.sample) return probe.sample;
+    if (probe.pending) return probe.pending;
+    if (probe.attempts > COMPACTION_RETRY_MS.length || Date.now() < probe.nextAt) return null;
+    probe.attempts++;
+    const current = () => this.owned() && this.sessions.get(id) === entry && entry.compaction === probe && !isRunningStatus(entry.data?.status);
+    probe.pending = (async () => {
+      const raw = await this.client.streamContextWindowUsage(id, { timeoutMs: 4000 });
+      if (!current()) return null;
+      const sample = raw?.update?.contextWindowUsage ?? raw?.contextWindowUsage;
+      const previous = entry.data?.context;
+      if (!sample || !previous) return null;
+      const context = contextMetrics({ estimatedTokensUsed: sample.estimatedTokensUsed,
+        maxContextTokens: sample.maxContextTokens ?? previous.maxTokens }, { model: previous.model, sampledAt: new Date().toISOString() });
+      // The first stream frame may still describe the previous window. Compare
+      // it with the pre-compaction host estimate (same units) when available.
+      const before = previous.hostEstimatedTokens > 0 ? previous.hostEstimatedTokens : previous.usedTokens;
+      // Consecutive compactions may share the same last ordinary request.
+      const prior = probe.prior;
+      const ceiling = prior && prior.requestAt === previous.sampledAt
+        ? Math.min(before, prior.context.usedTokens) : before;
+      if (context?.usedTokens > 0 && context.usedTokens < ceiling) {
+        probe.sample = { context, raw: sample.tokenGroups?.length ? raw : null, requestAt: previous.sampledAt };
+        probe.prior = null;
+      }
+      return probe.sample || null;
+    })().catch(() => null).finally(() => {
+      probe.nextAt = Date.now() + (COMPACTION_RETRY_MS[probe.attempts - 1] ?? 0);
+      probe.pending = null;
+    });
+    return probe.pending;
+  }
+
+  async contextComposition(id, { force = false, steps = null, requests = null, sampledUsage = null } = {}) {
     if (!this.owned() || !GUID.test(id)) return null;
     id = id.toLowerCase();
     const revisionKey = `${steps ?? ''}:${requests ?? ''}`;
@@ -315,9 +365,9 @@ export class MetricsStore {
     const current = () => this.owned() && epoch === this.epoch && identity === this.identity && this.compositionCache.get(id) === entry;
     entry.pending = (async () => {
       const [rawUsage, rawBase] = await Promise.all([
-        typeof this.client.streamContextWindowUsage === 'function'
+        sampledUsage ?? (typeof this.client.streamContextWindowUsage === 'function'
           ? this.client.streamContextWindowUsage(id).catch(() => null)
-          : Promise.resolve(null),
+          : Promise.resolve(null)),
         typeof this.client.getTokenBase === 'function'
           ? this.client.getTokenBase().catch(() => null)
           : Promise.resolve(null),
@@ -361,8 +411,17 @@ export class MetricsStore {
         const entry=this.sessions.get(selected.toLowerCase());
         if(entry?.collection||this.background?.state(selected.toLowerCase()))collection={...entry?.collection,...this.background?.state(selected.toLowerCase()),freshness:usableMetrics(speed)?'saved':'unavailable',lastSuccessAt:entry.lastSuccessAt||null};
         if (GUID.test(selected)) {
+          const key = selected.toLowerCase(), probe = entry?.compaction;
+          const compacted = probe ? await this.refreshCompactedContext(key, entry, speed) : null;
+          const current = probe && this.sessions.get(key) === entry && entry.compaction === probe && !isRunningStatus(entry.data?.status);
+          if (current) {
+            const prior = probe.prior;
+            const reading = compacted || (prior?.requestAt && prior.requestAt === speed?.context?.sampledAt ? prior : null);
+            if (reading) speed = { ...speed, context: reading.context };
+          } else if (probe && this.sessions.get(key) === entry) {
+            speed = entry.data;
+          }
           if (includeComposition === true) {
-            const key = selected.toLowerCase();
             const trendPromise = (async () => {
               let cachedFull = this.fullTrends.get(key) || null;
               const baseTotal = speed?.contextTrend?.totalRequests || 0;
@@ -384,6 +443,7 @@ export class MetricsStore {
                 force,
                 steps: speed?.steps ?? null,
                 requests: speed?.requests ?? null,
+                sampledUsage: current ? compacted?.raw : null,
               }).catch(() => null),
               trendPromise.catch(() => null),
             ]);

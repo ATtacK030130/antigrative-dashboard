@@ -39,6 +39,21 @@ class UpdateWorkerTests(unittest.TestCase):
                 bundle.writestr(entry, content)
         return path
 
+    def test_update_preserves_windows_runtime_and_uses_new_sidecar_settings(self):
+        stage = self.home / 'stage'
+        exe = self.home / '用户名' / 'Antigravity.exe'
+        exe.parent.mkdir()
+        exe.touch()
+        relative = 'sidecars/panel/sidecar.json'
+        for root, config in [(self.target, {'command': str(exe), 'args': ['old.mjs'],
+                                            'env': {'ELECTRON_RUN_AS_NODE': '1', 'OLD': '1'}}),
+                             (stage, {'command': 'node', 'args': ['new.mjs'], 'env': {'NEW': '1'}})]:
+            (root / relative).parent.mkdir(parents=True)
+            (root / relative).write_text(json.dumps(config), encoding='utf-8')
+        worker.preserve_windows_sidecar(self.target, stage)
+        self.assertEqual(json.loads((stage / relative).read_text(encoding='utf-8')),
+                         {'command': str(exe), 'args': ['new.mjs'], 'env': {'ELECTRON_RUN_AS_NODE': '1', 'NEW': '1'}})
+
     def test_exact_app_package_and_checksum_are_required(self):
         release = {'tag_name': 'v0.8.7', 'assets': [
             {'name': 'antigrative-dashboard-0.8.7.zip', 'size': 123,

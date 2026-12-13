@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MetricsStore } from '../store.mjs';
+
+const id = '11111111-1111-1111-1111-111111111111';
+const step = (type, second) => ({ type: `CORTEX_STEP_TYPE_${type}`, metadata: { completedAt: `2026-12-11T12:00:${second}Z` } });
+const request = (index, used, second) => ({
+  ...(index === null ? {} : { stepIndices: [index] }),
+  chatModel: {
+    modelDisplayName: 'Gemini 4 Neon', streamingDuration: '2s',
+    chatStartMetadata: { createdAt: `2026-12-11T12:00:${second}Z`, contextWindowMetadata: { estimatedTokensUsed: used, maxContextTokens: 100000 } },
+    usage: { inputTokens: used, outputTokens: 100, responseId: `r${second}` },
+  },
+});
+const usage = estimatedTokensUsed => ({ update: { contextWindowUsage: { estimatedTokensUsed } } });
+function fixture(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-11T12:10:00Z') });
+  const status = { value: 'IDLE' }, steps = [step('PLANNER_RESPONSE', '01')], generators = [request(0, 70000, '00')];
+  const calls = { stream: [], base: 0 }, samples = [];
+  const client = {
+    discover: async () => ({ pid: 1 }),
+    call: async () => ({}),
+    trajectory: async () => ({ status: status.value, trajectory: { cascadeId: id, steps, generatorMetadata: generators } }),
+    streamContextWindowUsage: async conversation => { calls.stream.push(conversation); return samples.shift() ?? null; },
+    getTokenBase: async () => { calls.base++; return null; },
+  };
+  const history = { load: async () => null, save: async () => null };
+  const store = new MetricsStore(client, { history, background: null, transcripts: null });
+  t.after(() => store.dispose());
+  return { store, client, calls, samples, steps, generators, status, snapshot: opts => store.snapshot({ conversationId: id, ...opts }) };
+}
+
+test('compaction refreshes the bar without another chat, retries a stale frame and shares a fresh sample with composition', async t => {
+  const { calls, samples, steps, generators, snapshot } = fixture(t);
+  assert.equal((await snapshot()).speed.context.usedTokens, 70000);
+  assert.deepEqual(calls.stream, []);
+  steps.push(step('CHECKPOINT', '02'));
+  await snapshot({ force: true });
+  assert.deepEqual(calls.stream, [], 'ordinary checkpoints do not start a probe');
+
+  steps.push(step('CONTEXT_COMPACTION', '04'), step('CHECKPOINT', '05'));
+  generators.push(request(2, 72000, '03'));
+  samples.push(usage(70000), { contextWindowUsage: { estimatedTokensUsed: '12000', tokenGroups: [{ type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 12000 }] } });
+  const waiting = await snapshot({ force: true });
+  assert.equal(waiting.speed.context.estimated, false, 'do not publish the previous window as a new estimate');
+  assert.deepEqual(calls.stream, [id]);
+  await snapshot({ force: true });
+  assert.deepEqual(calls.stream, [id], 'even a forced metrics poll respects backoff');
+  t.mock.timers.tick(3100);
+  const synced = await snapshot({ includeComposition: true });
+  assert.equal(synced.speed.context.usedTokens, 12000);
+  assert.equal(synced.speed.context.maxTokens, 100000);
+  assert.equal(synced.speed.context.usedFraction, 0.12);
+  assert.equal(synced.speed.context.estimated, true);
+  assert.equal(synced.speed.latestTps, waiting.speed.latestTps);
+  assert.deepEqual(synced.speed.tokens, waiting.speed.tokens);
+  assert.deepEqual(synced.speed.cache, waiting.speed.cache);
+  assert.equal(synced.contextComposition.available, true);
+  assert.equal(calls.base, 1);
+  t.mock.timers.tick(60000);
+  assert.equal((await snapshot()).speed.context.usedTokens, 12000);
+  assert.deepEqual(calls.stream, [id, id]);
+
+  steps.push(step('PLANNER_RESPONSE', '07'));
+  generators.push(request(null, 15000, '06'));
+  const next = await snapshot({ force: true });
+  assert.equal(next.speed.context.usedTokens, 15000);
+  assert.equal(next.speed.context.estimated, false);
+  assert.deepEqual(calls.stream, [id, id]);
+});
+
+test('a post-compaction probe is shared across concurrent snapshots and stops after three attempts', async t => {
+  const { client, calls, steps, snapshot } = fixture(t);
+  steps.push(step('COMPACTION', '04'));
+  let complete;
+  client.streamContextWindowUsage = conversation => {
+    calls.stream.push(conversation);
+    if (calls.stream.length === 1) return new Promise(resolve => { complete = resolve; });
+    return Promise.resolve(null);
+  };
+  const one = snapshot({ force: true }), two = snapshot({ force: true });
+  while (!complete) await new Promise(resolve => setImmediate(resolve));
+  complete(usage(70000));
+  await Promise.all([one, two]);
+  assert.deepEqual(calls.stream, [id]);
+  for (const delay of [3100, 15100, 60000]) {
+    t.mock.timers.tick(delay);
+    assert.equal((await snapshot({ force: true })).speed.context.usedTokens, 70000);
+  }
+  assert.deepEqual(calls.stream, [id, id, id]);
+});
+
+test('consecutive compactions ignore the old estimate and empty stream frames', async t => {
+  const { steps, samples, snapshot, calls } = fixture(t);
+  steps.push(step('COMPACTION', '04'));
+  samples.push(usage(30000), usage(30000), usage(0), usage(9000));
+  assert.equal((await snapshot()).speed.context.usedTokens, 30000);
+  steps.push(step('COMPACTION', '06'));
+  assert.equal((await snapshot({ force: true })).speed.context.usedTokens, 30000);
+  t.mock.timers.tick(3100);
+  await snapshot({ force: true });
+  t.mock.timers.tick(15100);
+  assert.equal((await snapshot({ force: true })).speed.context.usedTokens, 9000);
+  assert.equal(calls.stream.length, 4);
+});
+
+test('scalar compaction samples do not prevent an explicit composition lookup', async t => {
+  const { steps, samples, snapshot, calls } = fixture(t);
+  steps.push(step('COMPACTION', '04'));
+  samples.push(usage(12000), { contextWindowUsage: { estimatedTokensUsed: 12000, tokenGroups: [{ type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 12000 }] } });
+  assert.equal((await snapshot()).speed.context.usedTokens, 12000);
+  assert.equal((await snapshot({ includeComposition: true })).contextComposition.available, true);
+  assert.equal(calls.stream.length, 2);
+});
+
+test('a late compacted frame cannot override a newer ordinary request', async t => {
+  const { steps, generators, snapshot, client } = fixture(t);
+  steps.push(step('COMPACTION', '04'));
+  let complete;
+  client.streamContextWindowUsage = () => new Promise(resolve => { complete = resolve; });
+  const pending = snapshot();
+  while (!complete) await new Promise(resolve => setImmediate(resolve));
+  steps.push(step('PLANNER_RESPONSE', '07'));
+  generators.push(request(2, 15000, '06'));
+  assert.equal((await snapshot({force:true})).speed.context.usedTokens, 15000);
+  complete(usage(9000));
+  assert.equal((await pending).speed.context.usedTokens, 15000);
+  const { speed } = await snapshot();
+  assert.equal(speed.context.usedTokens, 15000);
+  assert.equal(speed.context.estimated, false);
+});

@@ -365,20 +365,42 @@ module.exports = function installAgPulseInlineWidget() {
     plugins:'var(--ctx-cat-tail)',
     other:'var(--ctx-cat-tail)',
   };
+  const AUX_MARKER='[data-testid="subagent-tab-conversation"],[data-testid="side-question-conversation"]';
+  const routeCascadeId=()=>location.pathname.match(/\/c\/([0-9a-f-]{36})/i)?.[1]?.toLowerCase()||null;
   const fiberCascadeId=(anchor,boundary)=>{
-    if(!anchor)return null;
+    if(!boundary)return null;
     const key=Object.keys(anchor).find(k=>k.startsWith('__reactFiber$'));
     if(!key)return null;
-    const stopAt=boundary?.[key]||null;
-    for(let fiber=anchor[key],hops=0;fiber&&fiber!==stopAt&&hops<40;fiber=fiber.return,hops++){
-      if(fiber.stateNode instanceof Node&&boundary&&!boundary.contains(fiber.stateNode))break;
-      const props=fiber.memoizedProps;
-      if(props&&typeof props==='object'&&Object.hasOwn(props,'cascadeId')){
-        const cid=props.cascadeId;
-        return typeof cid==='string'&&GUID.test(cid)?cid.toLowerCase():null;
-      }
+    // A reused input can still point at the previous render's Fiber.
+    let start=anchor[key];
+    if(start?.alternate){
+      let root=start;
+      for(let hops=0;root.return&&hops<128;hops++)root=root.return;
+      if(root.stateNode?.current&&root.stateNode.current!==root)start=start.alternate;
     }
-    return null;
+    let id=null,reachedBoundary=false;
+    for(let fiber=start,hops=0;fiber&&hops<40;fiber=fiber.return,hops++){
+      if(fiber.stateNode instanceof Node&&!boundary.contains(fiber.stateNode))break;
+      const atBoundary=fiber.stateNode===boundary||fiber===boundary[key];
+      // Only cross the host boundary to the component that directly renders it.
+      // A provider higher up the return chain may own the main conversation.
+      const owner=atBoundary&&!fiber.sibling&&fiber.return?.child===fiber&&!(fiber.return.stateNode instanceof Node)?fiber.return:null;
+      for(const candidate of owner?[fiber,owner]:[fiber]){
+        const value=candidate.memoizedProps?.cascadeId;
+        if(value==null||value==='')continue;
+        if(typeof value!=='string'||!GUID.test(value)||id&&id!==value.toLowerCase())return null;
+        id=value.toLowerCase();
+      }
+      if(atBoundary){reachedBoundary=true;break;}
+    }
+    if(!reachedBoundary||!id||id===routeCascadeId())return null;
+    const local=element=>element.closest(PANE_BOUNDARY)===boundary&&visibleHostElement(element);
+    if(Array.from(boundary.querySelectorAll('[data-testid="agent-input-box"]')).some(box=>box!==anchor&&!anchor.contains(box)&&local(box)))return null;
+    const markers=Array.from(boundary.querySelectorAll(AUX_MARKER)).filter(marker=>local(marker)&&!marker.parentElement.closest(AUX_MARKER));
+    if(markers.length>1||markers.some(marker=>marker.getAttribute('data-cascade-id')&&marker.getAttribute('data-cascade-id').toLowerCase()!==id))return null;
+    const otherOwners=document.querySelectorAll('[data-testid="conversation-view"][data-cascade-id]');
+    if(Array.from(otherOwners).some(view=>!local(view)&&visibleHostElement(view)&&view.dataset.cascadeId.toLowerCase()===id))return null;
+    return id;
   };
   function findComposers(){
     if(surface&&!surface.useSharedComposer)return surface.findComposers?surface.findComposers():[surface.findComposer(instances[0]?.composer)].filter(Boolean);
@@ -489,7 +511,7 @@ module.exports = function installAgPulseInlineWidget() {
       while(stack.length){
         if(--budget<0)return {markers,evidence,limited:true};
         const {element,depth}=stack.pop();
-        if(element.matches('[data-testid="subagent-tab-conversation"],[data-testid="side-question-conversation"]')){evidence=true;if(visibleHostElement(element))markers.push(element);continue;}
+        if(element.matches(AUX_MARKER)){evidence=true;if(visibleHostElement(element))markers.push(element);continue;}
         if(isPulseBar(element)||element.closest('[hidden],[inert]'))continue;
         const css=getComputedStyle(element);if(css.display==='none'||css.visibility==='hidden')continue;
         if(element.matches('[data-testid="conversation-view"]')){
@@ -508,6 +530,8 @@ module.exports = function installAgPulseInlineWidget() {
     };
     const previous=sidebarOwners.get(anchor);
     if(previous&&!previous.contains(anchor))sidebarOwners.delete(anchor);
+    const pane=anchor.closest(PANE_BOUNDARY);
+    const paneFiber=()=>fiberCascadeId(anchor,pane);
     let branch=null,hops=0;
     for(let scope=anchor;scope&&scope!==document.body&&scope!==document.documentElement;branch=scope,scope=scope.parentElement){
       if(++hops>32)return null;
@@ -516,21 +540,22 @@ module.exports = function installAgPulseInlineWidget() {
       if(scope===anchor&&scope.hasAttribute('data-cascade-id'))return readId(scope);
       if(branch){
         const {markers,evidence,limited}=markersIn(scope,branch);
-        if(limited&&(composer.kind==='subagent'||scope.closest(PANE_BOUNDARY)))return null;
+        if(limited&&(composer.kind==='subagent'||pane))return !otherComposer&&markers.length<=1?paneFiber():null;
         if(!limited){
           if(evidence){
             if(!otherComposer)sidebarOwners.set(anchor,scope);
-            return !otherComposer&&markers.length===1?readId(markers[0]):null;
+            if(otherComposer||markers.length!==1)return null;
+            return markers[0].getAttribute('data-cascade-id')?readId(markers[0]):paneFiber();
           }
           if(otherComposer)return null;
         }
       }
-      if(sidebarOwners.get(anchor)===scope)return null;
+      if(sidebarOwners.get(anchor)===scope)return paneFiber();
       if(scope.hasAttribute('data-cascade-id'))return readId(scope);
-      if(scope.matches(PANE_BOUNDARY))return fiberCascadeId(anchor,scope);
+      if(scope===pane)return paneFiber();
     }
-    const id=location.pathname.match(/\/c\/([0-9a-f-]{36})/i)?.[1];
-    return GUID.test(id||'')?id.toLowerCase():null;
+    const id=routeCascadeId();
+    return GUID.test(id||'')?id:null;
   };
   function syncConversation(){
     const id=conversationId();
