@@ -27,7 +27,7 @@ const paths=platformPaths();
 const ownership=process.env.ANTIGRAVITY_SIDECAR_WEB_PORT?new SidecarOwner(paths.data):null;
 let settingsCache={},settingsAt=-Infinity;
 const owns=()=>(!ownership||ownership.owns())&&settingsCache.enabled!==false;
-const sharedLedger = new UsageLedger();
+const sharedLedger = new UsageLedger(undefined,{interactive:true});
 const localStore = new MetricsStore(undefined,{owns});
 const LIVE_ATTRIBUTION_GRACE_MS = 15 * 60 * 1000;
 const localUsage = new DesktopUsage(localStore,sharedLedger,{host:'app',owns,liveAttributionGraceMs:LIVE_ATTRIBUTION_GRACE_MS});
@@ -153,10 +153,10 @@ const metrics = async (input, targetContext = null) => {
       catch{try{await store.snapshot({conversationId:null,force:false,selectLatest:false});}catch{}}
     }
     const requestedScope=(input.usageScope==='local'||input.usageScope==='account')?input.usageScope:(prefs?.usageScope||'account');
-    return {connection:store.quota?'live':'stale',groups:store.quota||[],speed:null,usage:await usage.snapshot({sync:false,scope:requestedScope,groups:store.quota}),preferences:prefs,theme,integration:integration.health};
+    return {connection:store.quota?'live':'stale',groups:store.quota||[],speed:null,usage:await usage.snapshot({sync:false,scope:requestedScope,groups:store.quota,maxWaitMs:350}),preferences:prefs,theme,integration:integration.health};
   }
   const base=await store.snapshot(input);if(input?.usageSync===true)void usage.sync(true);
-  return {...base,...(ctx.composerModel?{composerModel:ctx.composerModel}:{}),usage:await usage.snapshot({sync:input?.usageSync===true,scope:prefs?.usageScope||'account',groups:base.groups,maxWaitMs:input?.usageSync===true?0:350}).catch(()=>null),preferences:prefs,theme,integration:integration.health};
+  return {...base,...(ctx.composerModel?{composerModel:ctx.composerModel}:{}),usage:await usage.snapshot({sync:input?.usageSync===true,scope:prefs?.usageScope||'account',groups:base.groups,maxWaitMs:350}).catch(()=>null),preferences:prefs,theme,integration:integration.health};
 };
 const pricingSource=()=>{const s=readFileSync(join(HERE,'..','..','compat','pricing.cjs'),'utf8');return `window.__agPulsePricingFactory=(${s.slice(s.indexOf('module.exports = ')+17).trim().replace(/;$/,'')});`;};
 const usageSource=()=>{const s=readFileSync(join(HERE,'..','..','compat','usage-ui.cjs'),'utf8');return `window.__agPulseUsageFactory=(${s.slice(s.indexOf('module.exports = ')+17).trim().replace(/;$/,'')});`;};

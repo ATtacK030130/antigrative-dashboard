@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.28 — 2026-12-14
+
+- Fix repeated disk write amplification in usage indexing (`sidecars/panel/usage.mjs`, `sidecars/panel/usage-index.mjs`, `sidecars/panel/usage-disk-worker.mjs`, `sidecars/panel/main.mjs`, `ide/main.mjs`):
+  - Clear dirty tracking for synchronized SQLite conversation ledgers so idle sessions stop rewriting the index and rollback journal on every poll.
+  - Serialize ownership checks and aggregation through one update queue, eliminating duplicate full-session index rebuilds across the main thread and background worker.
+  - Apply incremental delta updates to the SQLite usage index instead of deleting and reinserting an entire session when new requests arrive, and skip redundant scans when inputs are unchanged.
+  - Add usage I/O regression tests (`sidecars/panel/tests/usage-index-delta.test.mjs`, `sidecars/panel/tests/usage-io-regression.test.mjs`, `tests/test_usage_io.py`).
+- Harden memory, payload size and responsiveness for long conversations and large histories (`sidecars/panel/trajectory-json.mjs`, `sidecars/panel/trajectory-reader.mjs`, `sidecars/panel/store.mjs`, `compat/runtime-ui.mjs`, `compat/usage-ui.cjs`, `sidecars/panel/usage.mjs`):
+  - Detach retained short strings from raw trajectory JSON slices to prevent large response chunks from lingering in the JS heap.
+  - Remove unused conversation history lists from inline widget responses (with graceful summary fallback when payload budgets are still tight), preventing `Metrics response too large` offline states with thousands of saved sessions.
+  - Reuse computed trajectory metrics when the reader confirms an unchanged trajectory while keeping subagent, transcript, quota and compaction updates live.
+  - Offload interactive App and IDE usage aggregation and ownership checks to a reusable background index worker with a bounded foreground wait budget, showing syncing state instead of blocking or timing out on cold starts.
+
 ## 0.9.27 — 2026-12-13
 
 - Bypass the host-generated agy-node.cmd on affected Windows installations with non-ASCII paths. Report wrapper diagnostics in manage.py status and retain the direct runtime on subsequent updates (#42).

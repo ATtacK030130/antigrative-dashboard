@@ -274,6 +274,49 @@ test('font sync, scope switching and quota window reference render end-to-end in
     return bar?.dataset.layout === 'ready' && bar.shadowRoot?.getElementById('tps')?.textContent !== '—';
   }`, 'inline widget hydrated');
 
+  // Drive the real shared renderer independently of polling so the pending,
+  // summary-only and complete states can be checked without timing races.
+  const usageStates = await evalJs(`() => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const dashboard = window.__agPulseUsageFactory({
+      root, language: window.__agPulseI18nFactory('zh-CN'), guideDismissed: true,
+      setMarkup: (el, html) => window.__agPulseTestSurface.setMarkup(el, html),
+    });
+    const view = root.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const state = () => ({
+      notice: view.getElementById('usage-waiting').hidden ? '' : view.getElementById('usage-waiting').textContent,
+      chartsHidden: view.getElementById('overview').hidden && view.getElementById('details').hidden,
+      cards: [...view.querySelectorAll('#totals .value')].map(el => el.textContent),
+      coverage: view.getElementById('coverage').textContent,
+    });
+    try {
+      const complete = ${JSON.stringify(usageData('account'))};
+      const { days, models, ...summary } = complete;
+      dashboard.open({ ...summary, todayTokens: null, weekTokens: null, monthTokens: null, totalTokens: null,
+        requests: null, quotaWindows: {}, summaryStale: true, syncing: true }, host);
+      const pending = state();
+      dashboard.update({ ...summary, detailsUnavailable: true });
+      view.getElementById('details-tab').click();
+      const limited = state();
+      dashboard.update(complete);
+      const ready = state();
+      return { pending, limited, ready };
+    } finally { dashboard.dispose(); host.remove(); }
+  }`);
+  assert.match(usageStates.pending.notice, /正在汇总/);
+  assert.ok(usageStates.pending.chartsHidden);
+  assert.deepEqual(usageStates.pending.cards, Array(6).fill('—'));
+  assert.equal(usageStates.pending.coverage, '');
+  assert.match(usageStates.limited.notice, /仅显示汇总/);
+  assert.ok(usageStates.limited.chartsHidden);
+  assert.deepEqual(usageStates.limited.cards.slice(0, 5), ['11KToken', '11KToken', '11KToken', '11KToken', '—']);
+  assert.match(usageStates.limited.coverage, /10 次请求/);
+  assert.equal(usageStates.ready.notice, '');
+  assert.equal(usageStates.ready.chartsHidden, false);
+  assert.match(usageStates.ready.cards[4], /^\$/);
+
   // 1. Font sync across inline widget, usage dialog, and update dialog
   await evalJs(`() => { document.documentElement.style.setProperty('--ui-font-family', '"Georgia"'); }`);
   await waitUntil(`() => getComputedStyle(document.getElementById('ag-pulse-status-bar').shadowRoot.querySelector('.bar')).fontFamily.includes('Georgia')`, 'inline widget font synced to Georgia');

@@ -152,9 +152,44 @@ export function usageRecords(raw,conversationId,{maxRows=Infinity,maxBytes=Infin
 const validRow=r=>r&&HASH.test(r.id)&&typeof r.model==='string'&&r.model.length<=120&&
   (r.at===null||Number.isSafeInteger(r.at)&&r.at>=0)&&keys.every(k=>r[k]===null||Number.isSafeInteger(r[k])&&r[k]>=0);
 export class UsageLedger{
-  constructor(directory=join(platformPaths().data,'usage-v1'),{timeZone='Asia/Shanghai',source='desktop-local'}={}){this.directory=directory;this.timeZone=timeZone;this.source=source;this.quotaEstimator=new QuotaEstimator(directory);}
-  _gate=Promise.resolve();_barrier=Promise.resolve();_writes=new Set();_files=new Map();usageWrites=new Map();revision=0;_cache=null;caches=new Map();diskSummaryPending=null;diskIndexPending=null;_diskSummaryRetry=null;diskSummaryRetries=new Map();jsonSummaryPending=new Map();_dirtySources=new Set();_indexQueue=Promise.resolve();
-  markSourceDirty(scope,filePath){if(scope&&filePath)this._dirtySources.add(`${scope}/${basename(filePath)}`);}
+  constructor(directory=join(platformPaths().data,'usage-v1'),{timeZone='Asia/Shanghai',source='desktop-local',interactive=false}={}){
+    this.directory=directory;
+    this.timeZone=timeZone;
+    this.source=source;
+    this.interactive=interactive;
+    this.quotaEstimator=new QuotaEstimator(directory);
+  }
+  _gate=Promise.resolve();_barrier=Promise.resolve();_writes=new Set();_files=new Map();usageWrites=new Map();revision=0;_cache=null;caches=new Map();diskSummaryPending=null;diskIndexPending=null;_diskSummaryRetry=null;diskSummaryRetries=new Map();jsonSummaryPending=new Map();_dirtySources=new Map();_indexQueue=Promise.resolve();
+  markSourceDirty(scope,filePath){
+    this.revision++;
+    this._dirtySources.set(scope+'/'+basename(filePath),this.revision);
+  }
+  // Take the dirty set inside the shared queue. A preceding ownership lookup
+  // may have synced the very same files while this summary was waiting.
+  queueIndex(operation,{revision=this.revision,scope='all',excludeLocal=false}={}){
+    const run=async()=>{
+      const pending=new Map();
+      for(const [key,version] of this._dirtySources){
+        if(version>revision)continue;
+        if(scope!=='all'&&!key.startsWith(scope+'/'))continue;
+        if(excludeLocal&&key.startsWith(LOCAL_SCOPE+'/'))continue;
+        pending.set(key,version);
+      }
+      const value=await operation(pending.size?new Set(pending.keys()):null);
+      // New commits during the scan (including replacements at the same
+      // path) must survive it. A cancelled worker returns null.
+      if(value!=null)for(const [key,version] of pending){
+        if(this._dirtySources.get(key)===version)this._dirtySources.delete(key);
+      }
+      return value;
+    };
+    return this.serializeIndex(run);
+  }
+  serializeIndex(run){
+    const next=this._indexQueue.then(run);
+    this._indexQueue=next.catch(()=>{});
+    return next;
+  }
   get cache(){return this._cache;}
   set cache(value){this._cache=value;if(!value)this.caches.clear();else if(value.key)this.caches.set(value.key,value);}
   get diskSummaryRetry(){return this._diskSummaryRetry;}
@@ -220,62 +255,158 @@ export class UsageLedger{
     if(!scope)return Promise.resolve();
     return this.ingestRows(scope,id,usageRecords(raw,id),{isCurrent});
   }
+  async liveFileStamp(scope,id){
+    // Revalidate just this conversation's possible destinations on a hit,
+    // including a JSON -> SQLite migration, deletion or external replacement.
+    const stamp=async account=>{
+      const json=this.file(account,id);
+      for(const path of [json.replace(/\.json$/,'.sqlite'),json]){
+        let info;
+        try{info=await lstat(path,{bigint:true});}catch(e){if(e.code==='ENOENT')continue;throw e;}
+        if(!info.isFile())throw Error('Invalid usage source');
+        return [path.endsWith('.sqlite'),info.size,info.mtimeNs,info.ctimeNs,info.ino].join(':');
+      }
+      return '';
+    };
+    try{
+      const own=await stamp(scope),local=scope===LOCAL_SCOPE?'':await stamp(LOCAL_SCOPE);
+      return own||local?own+'|'+local:null;
+    }catch{return null;} // A missing cache hint must never block usage collection.
+  }
   ingestRows(scope,id,rows,{isCurrent=()=>true}={}){
     if(!scope)return Promise.resolve();
     const file=this.file(scope,id);this.beginUsageWrite(scope);
     return this.enqueue(file,async()=>{
       if(isCurrent()!==true)return;
-      if(await this.diskExists(scope,id)){
+      const persistDisk=async()=>{
         this.diskWrites=(this.diskWrites||0)+1;
         try{return await this.mergeDisk(scope,id,{records:rows},{isCurrent});}finally{this.diskWrites--;}
-      }
+      };
+      if(await this.diskExists(scope,id))return persistDisk();
       let previous;try{previous=JSON.parse(await readBounded(file,16*1024*1024));}catch(e){if(isCurrent()!==true)return;if(e.code!=='ENOENT')throw Error('Usage ledger cannot be read');}
       if(isCurrent()!==true)return;
       if(previous&&(previous.schema!==1||previous.account!==scope||!Array.isArray(previous.records)||!previous.records.every(validRow)))throw Error('Invalid usage ledger');
       const merged=new Map((previous?.records||[]).map(r=>[r.id,r]));
-      for(const row of rows)merged.set(row.id,mergeUsageRow(row,merged.get(row.id)));
+      let changed=!previous;
+      for(const row of rows){
+        const old=merged.get(row.id),value=mergeUsageRow(row,old);
+        if(!old||JSON.stringify(old)!==JSON.stringify(value)){
+          merged.set(row.id,value);
+          changed=true;
+        }
+      }
+      if(!changed)return;
+      // Small ledgers stay compatible JSON snapshots. Once a growing ledger
+      // reaches a full batch, migrate once to the existing per-request format.
+      if(previous&&merged.size>=512)return persistDisk();
       const records=[...merged.values()].sort((a,b)=>a.id.localeCompare(b.id));
-      if(previous&&JSON.stringify(previous.records)===JSON.stringify(records))return;
-      await mkdir(join(this.directory,scope),{recursive:true});if(isCurrent()!==true)return;const temp=file+'.'+randomUUID()+'.tmp';
+      await mkdir(join(this.directory,scope),{recursive:true});if(isCurrent()!==true)return;
+      const temp=join(this.directory,scope,'.json.'+randomUUID()+'.tmp');
       try{await this.writeRecord(temp,JSON.stringify({schema:1,account:scope,records}));if(isCurrent()!==true)return;await rename(temp,file);}
       finally{await unlink(temp).catch(()=>{});}
       // Keep the last same-account/day result as a visibly stale fallback
       // while a potentially expensive disk-backed summary is rebuilt.
       this.markSourceDirty(scope,file);
-      this.revision++;
     }).catch(error=>{if(isCurrent()===true)throw error;}).finally(()=>this.endUsageWrite(scope));
   }
   async diskExists(scope,id){try{return (await stat(this.file(scope,id).replace(/\.json$/,'.sqlite'))).isFile();}catch(e){if(e.code==='ENOENT')return false;throw e;}}
   diskJob(input,options={}){
     this.diskPending=(this.diskPending||0)+1;
-    const {usesIndex=false,...jobOptions}=options;
-    const execute=async()=>{
-      const payload=typeof input==='function'?input():input;
-      return this.runDiskJob(payload,jobOptions);
-    };
+    const {usesIndex=false,indexOptions,...jobOptions}=options;
     const pending=(this.diskQueue||Promise.resolve()).catch(()=>{}).then(()=>{
-      if(!usesIndex)return execute();
-      const next=this._indexQueue.catch(()=>{}).then(()=>{
-        const running=execute();
+      // A delta commit updates a source in place. Exclude index readers
+      // until that transaction ends, without acknowledging any dirty files.
+      if(input.action==='apply')return this.serializeIndex(()=>this.runDiskJob(input,jobOptions));
+      if(!usesIndex)return this.runDiskJob(input,jobOptions);
+      return this.queueIndex(dirty=>{
+        const payload={...input,dirtyFiles:dirty?[...dirty]:null};
+        const running=this.runDiskJob(payload,jobOptions);
         this.diskIndexPending=running;
         return running.finally(()=>{if(this.diskIndexPending===running)this.diskIndexPending=null;});
-      });
-      this._indexQueue=next.catch(()=>{});
-      return next;
+      },indexOptions);
     });
     this.diskQueue=pending;
     return pending.finally(()=>{this.diskPending--;});
   }
+  // Interactive summary and ownership jobs already share _indexQueue. Reuse
+  // one thread across backfill slices, with no open DB or cached ownership
+  // between replies. Merge and apply workers keep their publication protocol.
+  createIndexWorker(){
+    const cancel=new SharedArrayBuffer(4);
+    const worker=new Worker(new URL('./usage-disk-worker.mjs',import.meta.url),{
+      workerData:{action:'index',cancel},
+      resourceLimits:{maxOldGenerationSizeMb:128,maxYoungGenerationSizeMb:16},
+    });
+    const state={worker,flag:new Int32Array(cancel)};
+    worker.on('message',value=>state.finish?.(value));
+    worker.on('error',error=>{state.error=error;});
+    worker.on('exit',()=>{
+      clearTimeout(state.idle);
+      if(this.indexWorker===state)this.indexWorker=null;
+      state.finish?.(null,state.error);
+    });
+    this.indexWorker=state;
+    return state;
+  }
+  stopIndexWorker(state){
+    if(!state||this.indexWorker!==state)return;
+    this.indexWorker=null;
+    clearTimeout(state.idle);
+    Atomics.store(state.flag,0,1);
+    void state.worker.terminate();
+  }
+  dispose(){
+    this.indexDisposed=true;
+    this.stopIndexWorker(this.indexWorker);
+  }
+  runIndexJob(input,isCurrent){
+    if(this.indexDisposed||isCurrent()!==true)return Promise.resolve(null);
+    const state=this.indexWorker||this.createIndexWorker();
+    clearTimeout(state.idle);
+    state.worker.ref();
+    return new Promise((resolve,reject)=>{
+      const timer=setInterval(()=>{if(isCurrent()!==true)this.stopIndexWorker(state);},100);
+      timer.unref();
+      state.finish=(value,error)=>{
+        state.finish=null;
+        clearInterval(timer);
+        if(this.indexWorker===state){
+          state.worker.unref();
+          state.idle=setTimeout(()=>this.stopIndexWorker(state),10000);
+          state.idle.unref();
+        }
+        if(Atomics.load(state.flag,0)||isCurrent()!==true)resolve(null);
+        else if(value?.ok)resolve(value.result);
+        else reject(error||Error('Usage index processing failed'));
+      };
+      try{state.worker.postMessage(input);}catch(error){state.finish(null,error);}
+    });
+  }
   runDiskJob(input,{isCurrent=()=>true}={}){
+    if(this.interactive&&input.action==='summary')return this.runIndexJob(input,isCurrent);
     const cancel=new SharedArrayBuffer(4),flag=new Int32Array(cancel);
     return new Promise((resolve,reject)=>{
       if(isCurrent()!==true){resolve(null);return;}
       const worker=new Worker(new URL('./usage-disk-worker.mjs',import.meta.url),{workerData:{...input,cancel},resourceLimits:{maxOldGenerationSizeMb:128,maxYoungGenerationSizeMb:16}});
-      let result=null,settled=false,workerError=null;
-      const timer=setInterval(()=>{if(isCurrent()!==true){Atomics.store(flag,0,1);void worker.terminate();}},100);timer.unref();
+      let result=null,settled=false,workerError=null,committing=false;
+      const timer=setInterval(()=>{
+        if(!committing&&isCurrent()!==true){Atomics.store(flag,0,1);void worker.terminate();}
+      },100);timer.unref();
       const done=(error,value)=>{if(settled)return;settled=true;clearInterval(timer);error?reject(error):resolve(value);};
-      worker.on('message',value=>{result=value;});worker.on('error',error=>{workerError=error;});
-      worker.on('exit',code=>{if(isCurrent()!==true)done(null,null);else if(code===0&&result?.ok)done(null,result.result);else done(workerError||Error('Usage disk processing failed'));});
+      worker.on('message',value=>{
+        if(value.readyToCommit){
+          // This is the publication boundary, equivalent to issuing rename.
+          // A later scope change must not hide an already-committed revision.
+          committing=isCurrent()===true;
+          worker.postMessage(committing);
+        }else result=value;
+      });
+      worker.on('error',error=>{workerError=error;});
+      worker.on('exit',code=>{
+        if(!committing&&isCurrent()!==true)done(null,null);
+        else if(code===0&&result?.ok)done(null,result.result);
+        else done(workerError||Error('Usage disk processing failed'));
+      });
     });
   }
   ingestDisk(scope,id,jobDb,options={}){return this.ingestDiskRows(scope,id,{jobDb},options);}
@@ -298,22 +429,32 @@ export class UsageLedger{
         }
       }
       const usesIndex=Boolean(filterForeign&&input.jobDb);
-      const staging=file+'.'+randomUUID()+'.tmp';
+      const staging=join(this.directory,scope,'.'+randomUUID()+'.tmp');
       try{
-        const makePayload=()=>({
+        const payload={
           action:'merge',scope,previous,staging,...input,
           ...(usesIndex?{
             filterForeign:true,
             rootDirectory:this.directory,
             localScope:LOCAL_SCOPE,
             timeZone:this.timeZone,
-            dirtyFiles:this._dirtySources.size?[...this._dirtySources]:null,
             liveFloor:Number.isFinite(liveFloor)?liveFloor:null,
             historicalBefore:Number.isFinite(historicalBefore)?historicalBefore:null,
           }:{}),
-        });
-        const result=await this.diskJob(usesIndex?makePayload:makePayload(),{isCurrent,usesIndex});if(!result||isCurrent()!==true)return;
-        if(result.changed!==false){await rename(staging,file);this.markSourceDirty(scope,file);this.revision++;}
+        };
+        const result=await this.diskJob(payload,{isCurrent,usesIndex});if(!result||isCurrent()!==true)return;
+        if(result.changed!==false){
+          if(result.delta){
+            const applied=await this.diskJob({action:'apply',scope,previous,staging},{isCurrent});
+            if(!applied?.committed)return;
+          }else await rename(staging,file);
+          this.markSourceDirty(scope,file);
+        }else if(input.jobDb){
+          // A completed background import also refreshes the file inventory.
+          // Keep the visible totals until the next scan, without rewriting
+          // an identical ledger or forcing its index rows dirty.
+          for(const entry of this.caches.values())entry.revision=-1;
+        }
         this.diskSignatures??=new Map();this.diskSignatures.delete(file);
         if(signature){const info=await lstat(file);if(!info.isSymbolicLink()&&info.isFile())this.diskSignatures.set(file,{signature,size:info.size,mtimeMs:info.mtimeMs,ctimeMs:info.ctimeMs,ino:info.ino});}
         while(this.diskSignatures.size>128)this.diskSignatures.delete(this.diskSignatures.keys().next().value);
@@ -349,11 +490,12 @@ export class UsageLedger{
     const retry=this.diskSummaryRetries.get(cacheKey);
     if(this.diskSummaryPending||retry&&retry.at>Date.now())return;
     const staging=scope==='all'?join(this.directory,'.summary-all-'+randomUUID()+'.tmp'):join(this.directory,scope,'.summary-'+randomUUID()+'.tmp');
-    const dirtyFiles=options.dirtyFiles?.length?options.dirtyFiles:null;
-    const revisionRetryMs=Number.isFinite(options.revisionRetryMs)&&options.revisionRetryMs>=0?options.revisionRetryMs:30000;
-    this.diskSummaryPending=this.diskJob({action:'summary',scope,rootDirectory:this.directory,directory:scope==='all'?this.directory:join(this.directory,scope),buckets:options.buckets||null,quotaAccount:options.quotaAccount||null,quotaGroups:options.groupInfos||null,quotaWindowSpecs:options.specs||null,dirtyFiles,localScope:LOCAL_SCOPE,staging,now,timeZone:this.timeZone,source:this.source},{isCurrent,usesIndex:true}).then(raw=>{
+    this.diskSummaryPending=this.diskJob({
+      action:'summary',scope,rootDirectory:this.directory,directory:scope==='all'?this.directory:join(this.directory,scope),
+      buckets:options.buckets||null,quotaAccount:options.quotaAccount||null,quotaGroups:options.groupInfos||null,
+      quotaWindowSpecs:options.specs||null,localScope:LOCAL_SCOPE,staging,now,timeZone:this.timeZone,source:this.source
+    },{isCurrent,usesIndex:true,indexOptions:{revision:scanRevision,scope:scope===LOCAL_SCOPE?scope:'all'}}).then(raw=>{
       if(!raw||isCurrent()!==true)return null;this.diskSummaryError=false;
-      if(dirtyFiles&&this.revision===scanRevision){for(const k of dirtyFiles)this._dirtySources.delete(k);}
       const {quotaWindowCounts,...value}=raw;
       if(quotaWindowCounts)Object.defineProperty(value,'_quotaWindowCounts',{value:quotaWindowCounts,enumerable:false,configurable:true});
       if(options.specs?.length)Object.defineProperty(value,'_quotaWindowMeta',{value:quotaWindowMeta(options.specs),enumerable:false,configurable:true});
@@ -362,11 +504,14 @@ export class UsageLedger{
       else {
         const existing=this.caches.get(cacheKey);
         if(!existing||existing.revision<=scanRevision){this.storeSummaryCache(cacheKey,entry);}
-        const retryEntry={key:cacheKey,at:Date.now()+revisionRetryMs};
+        // New usage arrived while the worker was reading. Retry on the
+        // next normal poll instead of applying the disk-error cooldown.
+        const retryEntry={key:cacheKey,at:Date.now()+2000};
         this._diskSummaryRetry=retryEntry;this.diskSummaryRetries.set(cacheKey,retryEntry);
       }
       return value;
     }).catch(()=>{if(isCurrent()===true){this.diskSummaryError=true;const retryEntry={key:cacheKey,at:Date.now()+30000};this._diskSummaryRetry=retryEntry;this.diskSummaryRetries.set(cacheKey,retryEntry);}return null;}).finally(async()=>{for(const suffix of ['', '-journal'])await unlink(staging+suffix).catch(()=>{});this.diskSummaryPending=null;});
+    return this.diskSummaryPending;
   }
   async listAccountBuckets(){
     let names=[];try{names=await readdir(this.directory);}catch(e){if(e.code==='ENOENT')return [];throw e;}
@@ -407,23 +552,17 @@ export class UsageLedger{
     }
     let ownership={ownAccount:new Set(),foreignAuth:new Set(),inLocal:new Set()};
     if(includeLocal?hasAnyBucket:hasAnyAuth){
-      const dirtySnapshot=this._dirtySources.size?new Set(this._dirtySources):null;
-      const run=()=>classifyRequestOwnership({
-        directory:this.directory,
-        scope,
-        localScope:LOCAL_SCOPE,
-        includeLocal,
-        requestIds:rows.map(r=>r.id),
-        timeZone:this.timeZone,
-        readRecord:file=>this.readSummaryRecord(file),
-        dirtyFiles:dirtySnapshot,
-        yieldEveryMs:8,
-        busyTimeoutMs:250,
-      });
-      const next=this._indexQueue.catch(()=>{}).then(run);
-      this._indexQueue=next.catch(()=>{});
-      ownership=await next;
-      if(isCurrent()!==true)return {accountRows:[],localRows:[]};
+      const options={scope,localScope:LOCAL_SCOPE,includeLocal,requestIds:rows.map(r=>r.id),timeZone:this.timeZone};
+      ownership=await this.queueIndex(dirtyFiles=>{
+        if(this.interactive)return this.runIndexJob({
+          ...options,action:'ownership',rootDirectory:this.directory,dirtyFiles:dirtyFiles?[...dirtyFiles]:null,
+        },isCurrent);
+        return classifyRequestOwnership({
+          ...options,directory:this.directory,readRecord:file=>this.readSummaryRecord(file),dirtyFiles,
+          yieldEveryMs:8,busyTimeoutMs:250,
+        });
+      },{excludeLocal:!includeLocal});
+      if(!ownership||isCurrent()!==true)return {accountRows:[],localRows:[]};
     }
     const accountRows=[],localRows=[];
     for(const row of rows){
@@ -453,12 +592,17 @@ export class UsageLedger{
     const isAuthSingle=!allBuckets&&scope!==LOCAL_SCOPE;
     const scanAllBuckets=allBuckets||isAuthSingle;
     const {specs,groupInfos}=quotaAccount&&Array.isArray(groups)&&groups.length?buildQuotaWindowSpecs(groups):{specs:[],groupInfos:[]};
-    if(specs.length&&this.quotaEstimator&&!this.quotaEstimator.loaded)await this.quotaEstimator.load();
+    const deadline=this.interactive?performance.now()+maxWaitMs:0;
+    const calibration=specs.length&&this.quotaEstimator&&!this.quotaEstimator.loaded?this.quotaEstimator.load():null;
+    if(calibration&&!this.interactive)await calibration;
     const winSig=specs.length?'|'+quotaAccount+'|'+specs.map(s=>`${s.id}@${s.idle?'idle':s.resetMinute}`).join(','):'';
     const today=dateKey(now,this.timeZone),cacheKey=scope+':'+today+winSig;
     const cacheTag=scope+':'+today+'|'+(quotaAccount||'');
     const finalize=(rawValue,checkMeta=false,allowUpdate=true)=>{
       if(!specs.length)return rawValue;
+      // A zero-wait poll may get counts before calibration loads. Avoid creating
+      // empty estimator entries that would replace the saved window history.
+      if(calibration&&!this.quotaEstimator.loaded)return {...rawValue,quotaWindows:{},summaryStale:true};
       return {...rawValue,quotaWindows:finalizeQuotaWindows(specs,rawValue._quotaWindowCounts||{},checkMeta?rawValue._quotaWindowMeta||null:null,{estimator:this.quotaEstimator,accountKey:quotaAccount,allowUpdate})};
     };
     const cached=this.caches.get(cacheKey);
@@ -472,72 +616,69 @@ export class UsageLedger{
       return {...finalize(cached.value,false,false),summaryStale:true};
     }
     const scanRevision=this.revision;
-    const discovered=scanAllBuckets?await this.listAccountBuckets():[scope];
-    if(!isCurrent())return null;
-    const bucketNames=scanAllBuckets?(allBuckets?discovered:[...new Set([scope,...discovered])]):[scope];
-    const bucketEntries=[];let hasSqlite=false,targetHasFiles=false,localHasFiles=false;
-    for(const b of bucketNames){
-      let files=[];try{files=await readdir(join(this.directory,b));}catch(e){if(e.code!=='ENOENT')throw e;}
-      const active=files.some(name=>/^[a-f0-9]{64}\.(json|sqlite)$/.test(name));
-      if(files.some(name=>/^[a-f0-9]{64}\.sqlite$/.test(name)))hasSqlite=true;
-      if(b===scope&&active)targetHasFiles=true;
-      if(b===LOCAL_SCOPE&&active)localHasFiles=true;
-      bucketEntries.push({dir:b,files});
-    }
-    if(!allBuckets&&!targetHasFiles){
-      if(!localHasFiles)return empty();
-      if(this.diskSummaryPending||this.diskIndexPending||this.usageWrites.size>0){
-        return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:{...empty(),summaryStale:true};
-      }
-    }
-    if(hasSqlite){
-      this.startDiskSummary(scope,now,scanRevision,cacheKey,isCurrent,{buckets:scanAllBuckets?bucketNames:null,quotaAccount,groupInfos,specs,cacheTag});
-      return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:unknown();
-    }
-    // Never open the shared SQLite index on the main thread while a worker is
-    // already updating it, and offload multi-file (>16) foreground polls to the
-    // disk worker even when the SQLite index already exists so synchronous
-    // DatabaseSync calls cannot freeze the event loop past maxWaitMs.
-    if(maxWaitMs>0&&(this.diskSummaryPending||this.diskIndexPending)){
-      return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:unknown();
-    }
-    if(maxWaitMs>0&&this.readSummaryRecord===UsageLedger.prototype.readSummaryRecord){
-      let totalFiles=0;
-      for(const entry of bucketEntries){
-        for(const name of entry.files)if(/^[a-f0-9]{64}\.json$/.test(name))totalFiles++;
-      }
-      if(totalFiles>16){
-        if(!isCurrent())return null;
-        const dirtySnapshot=this._dirtySources.size?[...this._dirtySources]:null;
-        this.startDiskSummary(scope,now,scanRevision,cacheKey,isCurrent,{buckets:scanAllBuckets?bucketNames:null,quotaAccount,groupInfos,specs,cacheTag,dirtyFiles:dirtySnapshot,revisionRetryMs:2000});
-        const pending=this.diskSummaryPending;
-        if(pending){
-          let timer;
-          try{
-            const raced=await Promise.race([
-              pending.then(v=>({done:true,value:v})),
-              new Promise(resolve=>{timer=setTimeout(()=>resolve({done:false}),maxWaitMs);timer.unref?.();}),
-            ]);
-            if(raced.done&&raced.value){
-              if(!isCurrent())return null;
-              const stillWriting=allBuckets?this.usageWrites.size>0:Boolean(this.usageWrites.get(scope));
-              if(this.revision===scanRevision&&!stillWriting)return finalize(raced.value,false,true);
-              return {...finalize(raced.value,false,false),summaryStale:true};
-            }
-          }finally{
-            clearTimeout(timer);
-          }
-          if(!isCurrent())return null;
+    // Interactive callers have a deadline even on the first request. Discover
+    // files in the worker so directory traversal is inside that deadline too.
+    // Other callers retain the synchronous JSON result and readRecord hooks.
+    let bucketNames=null,offload=this.interactive;
+    const bucketEntries=[];
+    if(!this.interactive){
+      const discovered=scanAllBuckets?await this.listAccountBuckets():[scope];
+      if(!isCurrent())return null;
+      bucketNames=scanAllBuckets?(allBuckets?discovered:[...new Set([scope,...discovered])]):[scope];
+      let targetHasFiles=false,localHasFiles=false,totalFiles=0;
+      for(const b of bucketNames){
+        let files=[];try{files=await readdir(join(this.directory,b));}catch(e){if(e.code!=='ENOENT')throw e;}
+        let active=false;
+        for(const name of files){
+          if(!/^[a-f0-9]{64}\.(json|sqlite)$/.test(name))continue;
+          active=true;
+          if(name.endsWith('.sqlite'))offload=true;
+          else totalFiles++;
         }
-        return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:unknown();
+        if(b===scope&&active)targetHasFiles=true;
+        if(b===LOCAL_SCOPE&&active)localHasFiles=true;
+        bucketEntries.push({dir:b,files});
       }
+      if(!allBuckets&&!targetHasFiles){
+        if(!localHasFiles)return empty();
+        if(this.diskSummaryPending||this.diskIndexPending||this.usageWrites.size>0){
+          return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:{...empty(),summaryStale:true};
+        }
+      }
+      if(maxWaitMs>0&&totalFiles>16&&this.readSummaryRecord===UsageLedger.prototype.readSummaryRecord)offload=true;
+    }
+    // Do not wait for another scope's job or block a background-only call.
+    if((this.interactive||maxWaitMs>0)&&(this.diskSummaryPending||this.diskIndexPending)){
+      return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:unknown();
+    }
+    if(offload){
+      if(!isCurrent())return null;
+      const pending=this.startDiskSummary(scope,now,scanRevision,cacheKey,isCurrent,{
+        buckets:scanAllBuckets?bucketNames:null,quotaAccount,groupInfos,specs,cacheTag,
+      });
+      const waitMs=this.interactive?deadline-performance.now():maxWaitMs;
+      if(waitMs>0&&pending){
+        let timer;
+        try{
+          const result=await Promise.race([
+            calibration?Promise.all([pending,calibration]).then(([value])=>value):pending,
+            new Promise(resolve=>{timer=setTimeout(()=>resolve(null),waitMs);timer.unref?.();}),
+          ]);
+          if(!isCurrent())return null;
+          if(result){
+            const stillWriting=allBuckets?this.usageWrites.size>0:Boolean(this.usageWrites.get(scope));
+            if(this.revision===scanRevision&&!stillWriting)return finalize(result,false,true);
+            return {...finalize(result,false,false),summaryStale:true};
+          }
+        }finally{clearTimeout(timer);}
+      }
+      return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:unknown();
     }
     const pendingKey=cacheKey+'@'+scanRevision;
     let scan=this.jsonSummaryPending.get(pendingKey);
     if(!scan){
       scan=(async()=>{
-        const dirtySnapshot=this._dirtySources.size?new Set(this._dirtySources):null;
-        const runIndex=()=>syncAndSummarizeIndex({
+        const raw=await this.queueIndex(dirtyFiles=>syncAndSummarizeIndex({
           directory:this.directory,
           scope,
           buckets:bucketEntries,
@@ -550,16 +691,10 @@ export class UsageLedger{
           quotaWindowSpecs:specs,
           classifyQuotaGroupId,
           readRecord:file=>this.readSummaryRecord(file),
-          dirtyFiles:dirtySnapshot,
+          dirtyFiles,
           yieldEveryMs:8,
           busyTimeoutMs:250,
-        });
-        const next=this._indexQueue.catch(()=>{}).then(runIndex);
-        this._indexQueue=next.catch(()=>{});
-        const raw=await next;
-        if(dirtySnapshot&&this.revision===scanRevision){
-          for(const k of dirtySnapshot)this._dirtySources.delete(k);
-        }
+        }),{revision:scanRevision,scope:scanAllBuckets?'all':scope});
         const {quotaWindowCounts,...value}=raw;
         if(specs.length){
           Object.defineProperty(value,'_quotaWindowCounts',{value:quotaWindowCounts||{},enumerable:false,configurable:true});
@@ -617,13 +752,14 @@ export class DesktopUsage{
     this.liveMaxConversations=liveMaxConversations;this.liveMaxRows=liveMaxRows;this.liveMaxBytes=liveMaxBytes;this.liveMaxGroups=liveMaxGroups;this.liveMaxRecoveryGuards=liveMaxRecoveryGuards;this.liveMaxRecoveries=liveMaxRecoveries;this.liveRetryMs=liveRetryMs;this.livePollMs=livePollMs;
     this.liveRecoveryPollMs=liveRecoveryPollMs;this.liveBackgroundPollMs=liveBackgroundPollMs;this.liveBackgroundRetryMs=liveBackgroundRetryMs;
     this.liveStates=new Map();this.liveOrphans=new Set();this.liveRecoveries=new Map();this.liveRows=0;this.liveBytes=0;this.liveGroups=0;this.liveScope=null;this.liveEpoch=null;this.liveUnknownOverflow=false;this.liveMarkedError=false;
+    this.liveReceipts=new Map();
   }
   syncing=false;lastSync=0;status='waiting';missingConversations=0;confirmedMissingConversations=0;retryingConversations=0;scope=null;scopeEpoch=null;forceQueued=false;disposed=false;continuation=null;
   writeScope(){return this.store.identity||LOCAL_SCOPE;}
-  rememberDelegates(scope,id,raw){
+  rememberDelegates(scope,id,raw,links){
     if(scope!==this.writeScope())return [];
     if(this.delegatedScope!==scope||this.delegatedEpoch!==this.store.epoch){this.delegatedCandidates.clear();this.delegatedScope=scope;this.delegatedEpoch=this.store.epoch;}
-    const children=delegatedIds(id,raw,this.store.client.reader?.summaries||{});
+    const children=links??delegatedIds(id,raw,this.store.client.reader?.summaries||{});
     for(const child of children){if(this.delegatedCandidates.size>=this.maxMapEntries)break;this.delegatedCandidates.set(child,{id:child});}
     while(this.delegatedCandidates.size>this.maxMapEntries)this.delegatedCandidates.delete(this.delegatedCandidates.keys().next().value);
     return children;
@@ -675,18 +811,35 @@ export class DesktopUsage{
     const guard=typeof options.isCurrent==='function'?options.isCurrent:()=>true,guardKey=Object.hasOwn(options,'guardKey')?options.guardKey:options.isCurrent||LIVE_UNGUARDED;
     if(this.disposed||!this.owns()||scope!==this.writeScope()||!guardActive(guard))return {deferred:true};
     try{
-      this.ledger.file(scope,id);id=id.toLowerCase();this.rememberDelegates(scope,id,raw);
+      this.ledger.file(scope,id);id=id.toLowerCase();this.rememberDelegates(scope,id,raw,options.links);
+      const key=scope+':'+id,receipt=this.liveReceipts.get(key);
+      let state=this.liveStates.get(key);
+      // A token identifies one immutable reader result. It carries no raw data.
+      // Only a successfully persisted, unmodified batch may skip projection.
+      if(options.observation&&receipt?.observation===options.observation&&
+         receipt.revision===this.ledger.revision&&!state&&!this.liveRecoveries.has(key)&&
+         !this.store.usagePersistenceError){
+        return this.verifyObservation(scope,id,raw,options,key,receipt,epoch);
+      }
       const rows=usageRecords(raw,id,{maxRows:this.liveMaxRows,maxBytes:this.liveMaxBytes});if(!rows.length&&!rows.overflow)return {deferred:true};
-      const key=scope+':'+id;let state=this.liveStates.get(key);
       if(!state){
         if(this.liveStates.size+this.liveOrphans.size>=this.liveMaxConversations){this.queueLiveRecovery(scope,id,epoch,guardKey,guard);return {deferred:true};}
         state=this.newLiveState(scope,id,epoch);
       }
       if(rows.overflow||this.liveOversized(rows))this.markLiveRecovery(state,guardKey,guard,true);
-      else if(!this.stageLiveRows(state,rows,guardKey,guard))this.markLiveRecovery(state,guardKey,guard,false);
+      else if(!this.stageLiveRows(state,rows,guardKey,guard,{observation:options.observation}))this.markLiveRecovery(state,guardKey,guard,false);
       this.scheduleLive(state,0);
     }catch{this.queueLiveRecovery(scope,String(id).toLowerCase(),epoch,guardKey,guard);}
     return {deferred:true};
+  }
+  async verifyObservation(scope,id,raw,options,key,receipt,epoch){
+    const stamp=await this.ledger.liveFileStamp(scope,id);
+    if(epoch!==this.store.epoch||scope!==this.writeScope()||this.disposed||!this.owns()||
+       !guardActive(options.isCurrent))return {deferred:true};
+    if(this.liveReceipts.get(key)===receipt&&receipt.revision===this.ledger.revision&&
+       stamp===receipt.stamp&&!this.liveStates.has(key))return {deferred:true};
+    // The normal write path handles external edits, deletion and retries.
+    return this.ingestLive(scope,id,raw,{...options,observation:null});
   }
   newLiveState(scope,id,epoch){
     const key=scope+':'+id,state={key,scope,id,epoch,pending:[],batch:null,running:false,timer:null,failures:0,failed:false,failureKind:null,needsRead:false,needsDisk:false,backgroundRequested:false,backgroundCommitted:false,backgroundGeneration:0,halted:false,recovering:false,recoveryGeneration:0,recoveryGuards:new Map(),persistedForegroundVersion:null};
@@ -716,6 +869,7 @@ export class DesktopUsage{
     const prevAuthScope=this.lastAttributedScope;
     for(const state of this.liveStates.values())this.dropLiveState(state);
     this.liveRecoveries.clear();this.liveUnknownOverflow=false;this.liveScope=scope;this.liveEpoch=epoch;
+    this.liveReceipts.clear();
     if(this.liveAttributionGraceMs!==null&&scope&&scope!==LOCAL_SCOPE){
       const switchedFromOther=Boolean(prevAuthScope&&prevAuthScope!==scope);
       const grace=switchedFromOther?Math.min(this.liveAttributionGraceMs,30000):this.liveAttributionGraceMs;
@@ -726,7 +880,7 @@ export class DesktopUsage{
     }
     this.updateLiveError();
   }
-  stageLiveRows(state,rows,guardKey,guard,{front=false,foregroundVersion=undefined}={}){
+  stageLiveRows(state,rows,guardKey,guard,{front=false,foregroundVersion=undefined,observation=null}={}){
     this.pruneLiveGroups(state);
     let group=!front&&state.pending.at(-1)?.guardKey===guardKey?state.pending.at(-1):null;
     const created=!group;if(created){if(this.liveGroups>=this.liveMaxGroups)return false;group={guardKey,guard,rows:new Map(),foregroundVersion:null};}
@@ -736,6 +890,8 @@ export class DesktopUsage{
       if(!old)count++;bytes+=projectedBytes(next)-(old?projectedBytes(old):0);changes.set(row.id,next);
       if(this.liveRows+count>this.liveMaxRows||this.liveBytes+bytes>this.liveMaxBytes)return false;
     }
+    // A coalesced batch can include rows from several different observations.
+    group.observation=created?observation:null;
     for(const [id,row]of changes)group.rows.set(id,row);group.guard=guard;group.foregroundVersion=foregroundVersion??this.store.usageFailureVersion?.('foreground:'+state.id)??null;
     if(created){front?state.pending.unshift(group):state.pending.push(group);this.liveGroups++;}
     this.liveRows+=count;this.liveBytes+=bytes;return true;
@@ -788,6 +944,50 @@ export class DesktopUsage{
     if(state.timer||state.running||!state.current())return;
     state.timer=setTimeout(()=>{state.timer=null;void this.runLive(state);},delay);state.timer.unref?.();
   }
+  async persistLiveBatch(state,batch,current){
+    const {scope,id,key}=state,ledger=this.ledger;
+    const rows=[...batch.rows.values()];
+    const saved=this.liveReceipts.get(key);
+    // Only hash the projected usage rows. The host may revise counts/times
+    // without changing the step count, or return a fresh object each poll.
+    const hash=createHash('sha256');
+    let prefix;
+    for(let i=0;i<rows.length;i++){
+      hash.update(JSON.stringify(rows[i])).update('\n');
+      if(saved&&i+1===saved.count&&rows.length>saved.count)prefix=hash.copy().digest('hex');
+    }
+    const signature=hash.digest('hex');
+    let start=0;
+    if(saved&&saved.revision===ledger.revision){
+      const stamp=await ledger.liveFileStamp(scope,id);
+      if(!current())return;
+      if(saved.revision===ledger.revision){
+        if(stamp!==saved.stamp){
+          // Another writer may have added rows that are absent from this
+          // snapshot. Recheck the summary even if we add nothing ourselves.
+          ledger.revision++;
+        }else if(saved.signature===signature){
+          saved.observation=batch.observation;
+          return;
+        }
+        else if(saved.signature===prefix)start=saved.count;
+      }
+    }
+    // An unchanged prefix is already persisted. New and corrected records
+    // still pass through the same cross-account ownership check.
+    const liveFloor=scope!==LOCAL_SCOPE?this.liveAttributionFloor:null;
+    const {accountRows,localRows}=await ledger.partitionRowsForScope(scope,rows.slice(start),{mode:'live',liveFloor,isCurrent:current});
+    if(!current())return;
+    if(accountRows.length)await ledger.ingestRows(scope,id,accountRows,{isCurrent:current});
+    if(!current())return;
+    if(localRows.length)await ledger.ingestRows(LOCAL_SCOPE,id,localRows,{isCurrent:current});
+    if(!current()||typeof ledger.liveFileStamp!=='function')return;
+    const revision=ledger.revision,stamp=await ledger.liveFileStamp(scope,id);
+    if(stamp&&current()&&ledger.revision===revision){
+      this.liveReceipts.set(key,{revision,signature,count:rows.length,stamp,observation:batch.observation});
+      this.capMap(this.liveReceipts);
+    }
+  }
   async runLive(state){
     if(!state.current()){this.dropLiveState(state);this.updateLiveError();return;}
     this.pruneLiveGroups(state);
@@ -811,12 +1011,7 @@ export class DesktopUsage{
     try{
       if(state.batch){
         const batch=state.batch,current=()=>state.current()&&guardActive(batch.guard);
-        const liveFloor=state.scope!==LOCAL_SCOPE?this.liveAttributionFloor:null;
-        const {accountRows,localRows}=await this.ledger.partitionRowsForScope(state.scope,[...batch.rows.values()],{mode:'live',liveFloor,isCurrent:current});
-        if(!state.current())return;
-        if(accountRows.length)await this.ledger.ingestRows(state.scope,state.id,accountRows,{isCurrent:current});
-        if(!state.current())return;
-        if(localRows.length)await this.ledger.ingestRows(LOCAL_SCOPE,state.id,localRows,{isCurrent:current});
+        await this.persistLiveBatch(state,batch,current);
         if(!state.current())return;
         this.releaseLiveGroup(batch);state.batch=null;if(state.failureKind==='write'){state.failed=false;state.failureKind=null;state.failures=0;}if(current())state.persistedForegroundVersion=batch.foregroundVersion;
       }else{
@@ -1067,5 +1262,13 @@ export class DesktopUsage{
     const stillSyncing=syncing||value?.summaryStale===true;
     return {...value,scope:requestedScope,accountKey:requestedScope==='local'?'all-local':identity,activeAccountKey:identity||null,accountAvailable:Boolean(identity),syncing:stillSyncing,status:stillSyncing?'syncing':this.status,missingConversations:this.missingConversations,confirmedMissingConversations:this.confirmedMissingConversations,retryingConversations:this.retryingConversations,persistenceError:this.store.usagePersistenceError===true||this.ledger.diskSummaryError===true};
   }
-  dispose(){this.disposed=true;this.forceQueued=false;clearTimeout(this.continuation);this.continuation=null;clearTimeout(this.liveRecoveryTimer);this.liveRecoveryTimer=null;this.refreshLiveScope();this.fullRemaining.clear();this.fullJournal=null;if(this.disposeLedger)this.ledger?.quotaEstimator?.dispose();}
+  dispose(){
+    this.disposed=true;this.forceQueued=false;clearTimeout(this.continuation);this.continuation=null;
+    clearTimeout(this.liveRecoveryTimer);this.liveRecoveryTimer=null;this.refreshLiveScope();
+    this.fullRemaining.clear();this.fullJournal=null;
+    if(this.disposeLedger){
+      this.ledger?.dispose?.();
+      this.ledger?.quotaEstimator?.dispose();
+    }
+  }
 }

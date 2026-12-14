@@ -107,6 +107,45 @@ export class CdpConnection {
   close() { this.disconnect(); this.ws?.close(); }
 }
 
+// The bridge limit is measured in UTF-16 code units, including JSON escaping.
+// Join disjoint objects encoded by JSON.stringify so the size check and the
+// renderer see the same bytes, even when an optional section does not fit.
+const MAX_RESPONSE_CHARS = 1_048_576;
+function joinResponse(base, fields) {
+  if (base.length > MAX_RESPONSE_CHARS || fields.length > MAX_RESPONSE_CHARS) return null;
+  if (fields === '{}') return base;
+  if (base === '{}') return fields;
+  if (base.length + fields.length - 1 > MAX_RESPONSE_CHARS) return null;
+  return base.slice(0, -1) + ',' + fields.slice(1);
+}
+
+function inlineMetrics({ conversations, fullContextTrend, usage, ...core }) {
+  // History belongs to the store and the standalone API. Neither inline
+  // surface uses the list, even during an explicit usage import.
+  const encodedUsage = JSON.stringify({ usage });
+  let summary;
+  const withUsage = () => {
+    const base = JSON.stringify(core);
+    if (base.length > MAX_RESPONSE_CHARS) return null;
+    const complete = joinResponse(base, encodedUsage);
+    if (complete || !usage) return complete;
+    // Keep identity, quota windows and known totals together. Never substitute
+    // empty days: that would turn missing history into a zero-usage chart.
+    const { days, models, ...totals } = usage;
+    summary ??= JSON.stringify({ usage: { ...totals, detailsUnavailable: true } });
+    return joinResponse(base, summary);
+  };
+  let encoded = withUsage();
+  if (!encoded && core.speed?.contextTrend) {
+    const { contextTrend, ...speed } = core.speed;
+    core.speed = speed;
+    encoded = withUsage();
+  }
+  // The inspector already falls back to the short speed.contextTrend.
+  if (!encoded || fullContextTrend === undefined) return encoded;
+  return joinResponse(encoded, JSON.stringify({ fullContextTrend })) ?? encoded;
+}
+
 // Only sanitized metrics cross the bridge. No API credential or conversation text is exposed.
 function rendererBridge(binding, allowNested = false) {
   if (window !== window.top && !allowNested) return;
@@ -255,9 +294,10 @@ export class RuntimeUi {
       else if (input.type === 'diagnostic' && ['boot', 'mounted', 'mount-error'].includes(input.input?.stage)) {
         if (input.input.stage === 'mounted' && input.input.editorFound && input.input.composerFound) connection.mounted = true;
       } else return;
-      if (JSON.stringify(result).length > 1048576) result = offline('Metrics response too large');
+      let encoded = input.type === 'metrics' && result ? inlineMetrics(result) : JSON.stringify(result);
+      if (!encoded || encoded.length > MAX_RESPONSE_CHARS) encoded = JSON.stringify(offline('Metrics response too large'));
       if(this.stopping||!await this.owns()||!current())return;
-      await connection.command('Runtime.evaluate', { expression: this.rendererGuard('window.__agPulseRuntimeBridge?.resolve(' + input.id + ',' + JSON.stringify(result) + ')'), contextId: p.executionContextId });
+      await connection.command('Runtime.evaluate', { expression: this.rendererGuard('window.__agPulseRuntimeBridge?.resolve(' + input.id + ',' + encoded + ')'), contextId: p.executionContextId });
     } catch {
       const failure=input.type==='preferences'?{error:'Language preference could not be saved or read'}:{...offline('等待 Antigrative Dashboard 重新连接'),transient:true};
       if(this.stopping||!await this.owns()||!current())return;

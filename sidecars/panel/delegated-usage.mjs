@@ -16,11 +16,11 @@ export class DelegatedUsage {
   reset(){this.epoch++;this.tasks.clear();this.bytes=0;this.scope=null;}
   dispose(){this.disposed=true;this.reset();}
   links(id,raw){return delegatedIds(id,raw,this.client.reader?.summaries||{});}
-  request(scope,id,raw,{saved=null,knownIds=[],force=false,isCurrent=()=>true}={}) {
+  request(scope,id,raw,{saved=null,knownIds=[],links=null,force=false,isCurrent=()=>true}={}) {
     if(this.disposed||!scope||!this.owns())return safeTaskUsage(saved);
     id=normalizeConversationId(id);if(!id)return null;
     if(scope!==this.scope){this.reset();this.scope=scope;}
-    const ids=[...new Set([...this.links(id,raw),...knownIds.map(normalizeConversationId).filter(Boolean)])].filter(child=>child!==id);
+    const ids=[...new Set([...(links??this.links(id,raw)),...knownIds.map(normalizeConversationId).filter(Boolean)])].filter(child=>child!==id);
     let task=this.tasks.get(id);
     if(!ids.length&&!task)return safeTaskUsage(saved);
     if(!task){

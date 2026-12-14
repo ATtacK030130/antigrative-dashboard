@@ -19,7 +19,7 @@ const data=process.env.AG_PULSE_IDE_DATA||join(profile,'User','globalStorage','y
 let debugPort=0;
 const client=new IdeClient({profile,debugPort:()=>debugPort});
 const ownership=new SidecarOwner(data);
-const sharedLedger=new UsageLedger(join(data,'usage-v1'),{source:'ide-local'});
+const sharedLedger=new UsageLedger(join(data,'usage-v1'),{source:'ide-local',interactive:true});
 const store=new MetricsStore(client,{history:new SessionHistory(join(data,'history-v1')),transcripts:new TranscriptReader({root:transcriptBrainRoot('ide')}),owns:()=>ownership.owns()});
 const LIVE_ATTRIBUTION_GRACE_MS=15*60*1000;
 const usage=new LocalUsage(store,sharedLedger,{host:'ide',owns:()=>ownership.owns(),liveAttributionGraceMs:LIVE_ATTRIBUTION_GRACE_MS});
@@ -111,7 +111,7 @@ const snapshot=async(input,targetContext=null)=>{
       catch{try{await discoverAndRefresh();}catch{}}
     }
     const requestedScope=(input.usageScope==='local'||input.usageScope==='account')?input.usageScope:(prefs?.usageScope||'account');
-    return {connection:activeStore.quota?'live':'stale',speed:null,groups:activeStore.quota||[],usage:await activeUsage.snapshot({sync:false,scope:requestedScope,groups:activeStore.quota}),enabled:true,preferences:prefs,theme};
+    return {connection:activeStore.quota?'live':'stale',speed:null,groups:activeStore.quota||[],usage:await activeUsage.snapshot({sync:false,scope:requestedScope,groups:activeStore.quota,maxWaitMs:350}),enabled:true,preferences:prefs,theme};
   }
   let value;
   if(input.conversationId)value=await activeStore.snapshot(input);
@@ -124,7 +124,7 @@ const snapshot=async(input,targetContext=null)=>{
     }catch{value={connection:'offline',speed:null,groups:[],error:ctx.remote?'IDE remote API unavailable':'IDE local API unavailable'};}
   }
   if(input.usageSync===true)void activeUsage.sync(true);
-  return {...value,usage:await activeUsage.snapshot({sync:input.usageSync===true,scope:prefs?.usageScope||'account',groups:value.groups,maxWaitMs:input.usageSync===true?0:350}).catch(()=>null),enabled:true,preferences:prefs,theme};
+  return {...value,usage:await activeUsage.snapshot({sync:input.usageSync===true,scope:prefs?.usageScope||'account',groups:value.groups,maxWaitMs:350}).catch(()=>null),enabled:true,preferences:prefs,theme};
 };
 const ui=new RuntimeUi({profile,source,sourceForTarget:target=>target.ideWebview?webviewSource:source,owner,owns:()=>ownership.isOwner(),preferences,snapshot,dataDir:data,targetOrigin:target=>target.ideWebview?new URL(target.url).origin:'vscode-file://vscode-app',
   onTargets:targets=>pruneRemoteContexts(targets),

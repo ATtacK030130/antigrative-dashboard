@@ -2,6 +2,7 @@ import {BackgroundStatistics} from './background-statistics.mjs';
 import {dirname,join} from 'node:path';
 import {collectionFailure} from './collection-state.mjs';
 import { createHash } from 'node:crypto';
+import {setImmediate as yieldToRenderer} from 'node:timers/promises';
 import { AntigravityClient, isRestrictedRpcError } from './client.mjs';
 import { quotaMetrics, trajectoryMetrics } from './metrics.mjs';
 import { contextMetrics, isRunningStatus } from './context.mjs';
@@ -257,19 +258,45 @@ export class MetricsStore {
       const isSettled=Boolean(entry.data?.status&&settledStatus(entry.data.status)&&(!entry.data.taskUsage||entry.data.taskUsage.state==='ready'));
       const raw = await this.client.trajectory(id,{force,isCurrent:current,summaryTtlMs:isSettled?12000:1800});
       if (!current()) throw new Error('后台已重新连接，请等待刷新');
-      if(this.onTrajectory){try{const result=await this.onTrajectory(scope,id,raw,{isCurrent:current,guardKey:entry});if(current()&&result?.deferred!==true)this.setUsagePersistenceError('foreground:'+id,false);}catch{if(current())this.setUsagePersistenceError('foreground:'+id,true);}}
+      // A reader cache hit is stronger than matching counts/timestamps: a new
+      // trajectory can correct usage or timing without adding any steps.
+      const started=performance.now();
+      const cacheable=this.client.reader?.isCached?.(id,raw)===true;
+      const hit=cacheable&&!force&&entry.derived?.source.deref()===raw?entry.derived:null;
+      const observation=cacheable?(hit?.observation??{}):null;
+      const stepLinks=hit?.stepLinks??delegatedIds(id,raw);
+      const links=[...new Set([...stepLinks,...delegatedIds(id,null,this.client.reader?.summaries)])];
+      if(this.onTrajectory){
+        try{
+          const result=await this.onTrajectory(scope,id,raw,{isCurrent:current,guardKey:entry,observation,links});
+          if(current()&&result?.deferred!==true)this.setUsagePersistenceError('foreground:'+id,false);
+        }catch{if(current())this.setUsagePersistenceError('foreground:'+id,true);}
+      }
+      // Give other windows a turn between expensive passes on a new long
+      // trajectory. Ordinary cache hits need no extra turn or timer.
+      if(!hit&&performance.now()-started>16)await yieldToRenderer();
       if (!current()) throw new Error('后台已重新连接，请等待刷新');
       entry.collection=null;entry.lastSuccessAt=new Date().toISOString();
-      const {postCompaction, ...fresh} = trajectoryMetrics(raw);
-      this.rememberCompaction(entry,postCompaction,fresh.status);
-      if (fresh.contextTrend && fresh.contextTrend.totalRequests > fresh.contextTrend.points.length) {
-        const fullTrend = contextTrendMetrics(raw?.trajectory?.steps, raw?.trajectory?.generatorMetadata, { maxPoints: MAX_FULL_TREND_POINTS, status: raw?.status });
-        this.rememberFullTrend(id, fullTrend);
-      } else {
-        this.fullTrends.delete(id);
+      const statsStart=performance.now();
+      const metrics=hit?.metrics??trajectoryMetrics(raw);
+      if(!hit&&performance.now()-statsStart>16){
+        await yieldToRenderer();
+        if(!current())throw new Error('后台已重新连接，请等待刷新');
       }
-      fresh.delegatedConversations=[...new Set([...delegatedIds(id,raw,this.client.reader?.summaries||{}),...(entry.data?.delegatedConversations||[])])].slice(0,128);
-      fresh.taskUsage=this.delegated.request(scope,id,raw,{saved:entry.data?.taskUsage,knownIds:fresh.delegatedConversations,force,isCurrent:current});
+      const {postCompaction,...fresh}=metrics;
+      this.rememberCompaction(entry,postCompaction,fresh.status);
+      if(!hit){
+        // A strong reference here would defeat the trajectory reader's LRU.
+        entry.derived=cacheable?{source:new WeakRef(raw),metrics,stepLinks,observation}:null;
+        if(fresh.contextTrend&&fresh.contextTrend.totalRequests>fresh.contextTrend.points.length){
+          const fullTrend=contextTrendMetrics(raw?.trajectory?.steps,raw?.trajectory?.generatorMetadata,{maxPoints:MAX_FULL_TREND_POINTS,status:raw?.status});
+          this.rememberFullTrend(id,fullTrend);
+        }else this.fullTrends.delete(id);
+      }
+      // Child summaries, task totals and transcript progress can advance
+      // while the parent is unchanged. Never put them in the derived cache.
+      fresh.delegatedConversations=[...new Set([...links,...(entry.data?.delegatedConversations||[])])].slice(0,128);
+      fresh.taskUsage=this.delegated.request(scope,id,raw,{saved:entry.data?.taskUsage,knownIds:fresh.delegatedConversations,links,force,isCurrent:current});
       // Optional background I/O cannot delay or fail the core metrics request.
       try { if(this.transcripts)fresh.transcriptStats=this.transcripts.request(scope,id,raw); } catch {}
       entry.data = {...reconcileMetrics(entry.data,fresh,entry.savedAt || null),conversationId:id}; entry.updatedAt = Date.now();

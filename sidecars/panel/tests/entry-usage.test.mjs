@@ -23,7 +23,7 @@ async function entryFixture(host,url,selection=false){
     'node:fs/promises':{readFile:async()=> 'module.exports = function() {};',mkdir:async()=>{},writeFile:async()=>{}},
     'node:http':{createServer(handler){if(host!=='preview')throw Error('Unexpected preview server');http=handler;return {listen(){}};}},
     'node:module':{createRequire:()=>()=>()=>({css:()=>''})},
-    'store.mjs':{MetricsStore:Store},'usage.mjs':{DesktopUsage:Usage,UsageLedger:class{}},
+    'store.mjs':{MetricsStore:Store},'usage.mjs':{DesktopUsage:Usage,UsageLedger:class{constructor(directory,options){state.interactive=options?.interactive;}}},
     'sdk.mjs':{loadSidecarSdk:async()=>({SidecarApp:App,Response:class{}})},
     'runtime-ui.mjs':{RuntimeUi:Ui,makeRendererSource:()=>''},
     'platform.mjs':{agentExecutables:()=>[],isRemoteHeadlessHost:()=>false,platformPaths:()=>({data:'fixture',settings:'settings.json'})},
@@ -58,6 +58,7 @@ async function entryFixture(host,url,selection=false){
     return {inlineInputs,panelInputs:state.metricsInputs,statuses};
   }
   for(const input of [{conversationId:'fixture'}, {force:true}, {conversationId:'fixture',force:true}, {conversationId:'fixture',force:true,usageSync:'true'}])await snapshot(input);
+  await snapshot({usageOnly:true,usageScope:'local'});
   const ordinarySyncs=state.syncs.length,ordinarySnapshots=[...state.snapshots];
   await snapshot({conversationId:'fixture',force:true,usageSync:true});
   const active=state.predicates.map(owns=>typeof owns()==='boolean'&&owns()===true);
@@ -74,7 +75,7 @@ async function entryFixture(host,url,selection=false){
   const inactive=state.predicates.map(owns=>owns()===false);
   await state.store.onTrajectory('account','fixture',{});
   let refused=false;try{await snapshot({conversationId:'fixture',force:true,usageSync:true});}catch{refused=true;}
-  return {ordinarySyncs,ordinarySnapshots,explicitSyncs:state.syncs.slice(ordinarySyncs),explicitSnapshot:state.snapshots.at(-1),active,inactive,hotPathReads,refused,ingests:state.ingests};
+  return {interactive:state.interactive,ordinarySyncs,ordinarySnapshots,explicitSyncs:state.syncs.slice(ordinarySyncs),explicitSnapshot:state.snapshots.at(-1),active,inactive,hotPathReads,refused,ingests:state.ingests};
 }
 
 for(const host of ['app','ide'])test(`${host} real entrypoint gates history and passes synchronous ownership predicates`,()=>{
@@ -84,7 +85,12 @@ for(const host of ['app','ide'])test(`${host} real entrypoint gates history and 
   assert.equal(result.status,0,result.stderr);
   const value=JSON.parse(result.stdout.trim());
   assert.equal(value.ordinarySyncs,0,'ordinary polling/force/non-boolean flags must not import history');
+  assert.equal(value.interactive,true,'the shared ledger must use background indexing');
   assert.ok(value.ordinarySnapshots.every(options=>options?.sync===false));
+  assert.equal(value.ordinarySnapshots.at(-1).scope,'local');
+  for(const call of [...value.ordinarySnapshots,value.explicitSnapshot]){
+    assert.equal(call.maxWaitMs,350,'normal, usage-only and manual polls share a bounded wait');
+  }
   assert.deepEqual(value.explicitSyncs,[true]);assert.equal(value.explicitSnapshot.sync,true);
   assert.ok(value.active.every(Boolean),'active owns must synchronously return true');
   assert.ok(value.inactive.every(Boolean),'lost ownership must synchronously return false');

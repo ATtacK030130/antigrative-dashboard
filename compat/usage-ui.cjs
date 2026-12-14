@@ -160,7 +160,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       weeklyTotal+=estUsd;
       pools.push({label:familyLabel(fam),usd:estUsd,fullTokens:fullTok,usedFraction:typeof win.usedFraction==='number'?win.usedFraction:null,costBased:fullUsdDirect!==null});
     }
-    const zeroAll=!allPriced&&Number(value?.totalTokens||0)===0;
+    const zeroAll=!allPriced&&value?.totalTokens===0&&!value.detailsUnavailable;
     return {
       allCost:allPriced?allCost:(zeroAll?0:null),allUnpriced,
       todayCost:todayPriced?todayCost:null,weekCost:weekPriced?weekCost:null,monthCost:monthPriced?monthCost:null,
@@ -506,13 +506,17 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     restoreScroll(body,savedTop);
     lastScrollTop=body.scrollTop;
   }
+  function showUsageNotice(message){
+    closeYear(false);clearHover();$('overview').hidden=true;$('details').hidden=true;
+    text('usage-waiting',message);$('usage-waiting').hidden=false;
+  }
   function render({preserveHover=false}={}){
     const body=$('page-body'),savedTop=body.scrollTop;
     renderGuide();
     if(!value){
-      closeYear(false);clearHover();$('overview').hidden=true;$('details').hidden=true;$('usage-waiting').hidden=false;
+      showUsageNotice(w('正在重新连接统计…','Reconnecting usage…','正在重新連線統計資料…'));
       const sc=$('scope-controls');if(sc)sc.hidden=typeof onScope!=='function';
-    text('usage-waiting',w('正在重新连接统计…','Reconnecting usage…','正在重新連線統計資料…'));text('subtitle',w('正在重新连接本机统计','Reconnecting local usage','正在重新連線本機統計'));text('coverage','');text('timezone','');$('alert').hidden=true;
+      text('subtitle',w('正在重新连接本机统计','Reconnecting local usage','正在重新連線本機統計'));text('coverage','');text('timezone','');$('alert').hidden=true;
       for(const metric of $('totals').children){metric.title='';metric.querySelector('.value')?.replaceChildren(node('span','','—'));}
       return;
     }
@@ -534,8 +538,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     }
     if(value.scope==='account'&&value.accountAvailable===false&&!scopeLoading){
       text('overview-tab',w('概览','Overview','概覽'));text('details-tab',w('详情','Details','詳細資料'));
-      closeYear(false);clearHover();$('overview').hidden=true;$('details').hidden=true;$('usage-waiting').hidden=false;
-      text('usage-waiting',w('当前未检测到登录账号，可切换到「本机全部」查看统计，或在 Antigravity 登录后重试。','No signed-in account detected. Switch to All local or sign in to view account usage.','目前未偵測到登入帳號，可切換至「本機全部」檢視統計，或於 Antigravity 登入後重試。'));
+      showUsageNotice(w('当前未检测到登录账号，可切换到「本机全部」查看统计，或在 Antigravity 登录后重试。','No signed-in account detected. Switch to All local or sign in to view account usage.','目前未偵測到登入帳號，可切換至「本機全部」檢視統計，或於 Antigravity 登入後重試。'));
       languagePicker.update();for(const [id,label]of [['locale',language.t('language')],['refresh',w('刷新用量','Refresh usage','重新整理用量')],['close',w('关闭','Close','關閉')]]){$(id).setAttribute('aria-label',label);$(id).title=label;}
       for(const metric of $('totals').children){metric.title='';metric.querySelector('.value')?.replaceChildren(node('span','','—'));}
       text('coverage','');text('timezone','');$('alert').hidden=true;return;
@@ -545,6 +548,11 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     for(const b of view.querySelectorAll('[data-heat]'))b.textContent=b.dataset.heat==='day'?w('每天','Daily','每日'):w('每周','Weekly','每週');
     for(const b of view.querySelectorAll('[data-period]'))b.textContent=({day:w('天','Day','日'),week:w('周','Week','週'),month:w('月','Month','月')})[b.dataset.period];
     $('overview-tab').setAttribute('aria-selected',String(tab==='overview'));$('details-tab').setAttribute('aria-selected',String(tab==='details'));$('overview').hidden=tab!=='overview';$('details').hidden=tab!=='details';
+    const notice=value.summaryStale===true&&value.totalTokens==null
+      ?w('正在汇总用量，完成后会自动更新。','Calculating usage. Totals will update automatically.','正在彙整用量，完成後會自動更新。')
+      :value.detailsUnavailable===true
+        ?w('用量明细过多，当前仅显示汇总。','Usage details are too large to display here. Only totals are shown.','用量明細過多，目前僅顯示彙總。')
+        :'';
     const fin=computeOverviewFinance();
     const metricCards=[
       [w('今日用量','Today','今日用量'),value.todayTokens,fin.todayCost],
@@ -552,14 +560,16 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       [w('本月用量','This month','本月用量'),value.monthTokens,fin.monthCost],
       [w('累计用量','All time','累積用量'),value.totalTokens,fin.allCost],
     ].map(([label,total,cost])=>{
-      const metric=node('div','metric'),n=node('div','value',compact(total));n.append(node('span','unit','Token'));metric.append(node('label','',label),n);
+      const metric=node('div','metric');
+      if(!Number.isFinite(total)){metric.append(node('label','',label),node('div','value','—'));return metric;}
+      const n=node('div','value',compact(total));n.append(node('span','unit','Token'));metric.append(node('label','',label),n);
       metric.title=full(total)+' Token'+(cost!==null?' · '+w('约 ','≈ ','約 ')+usd(cost):'');
       return metric;
     });
     const spendCard=node('div','metric metric-cost'),spendVal=node('div','value',compactUsd(fin.allCost));
     if(fin.allCost!==null)spendVal.append(node('span','unit','USD'));
     spendCard.append(node('label','',w('累计金额','Total cost','累積金額')),spendVal);
-    spendCard.title=fin.allCost!==null?(w('按官网 API 标价累计换算：','Cumulative estimate at official API list prices: ','按官網 API 標價累積換算：')+usd(fin.allCost)+' USD'+(fin.allUnpriced?w('（不含暂无标价的模型）',' (excluding unpriced models)','（不含暫無標價的模型）'):'')):w('暂无可换算的官网标价记录','No priced model usage recorded','暫無可換算的官網標價記錄');
+    spendCard.title=fin.allCost!==null?(w('按官网 API 标价累计换算：','Cumulative estimate at official API list prices: ','按官網 API 標價累積換算：')+usd(fin.allCost)+' USD'+(fin.allUnpriced?w('（不含暂无标价的模型）',' (excluding unpriced models)','（不含暫無標價的模型）'):'')):notice||w('暂无可换算的官网标价记录','No priced model usage recorded','暫無可換算的官網標價記錄');
     const weeklyCard=node('div','metric metric-est'),weeklyVal=node('div','value');
     if(fin.weeklyEst){
       weeklyVal.append(node('span','approx','≈'),document.createTextNode(compactUsd(fin.weeklyEst.totalUsd)),node('span','unit','USD'));
@@ -568,7 +578,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       weeklyCard.title=(costDirect?w('按等效 API 成本与周额度进度推算：','Estimated weekly full quota from equivalent API cost & quota progress: ','按等效 API 成本與週額度進度推算：'):w('按近 7 天模型/缓存配比与周额度进度推算：','Estimated weekly full quota from recent model/cache mix & quota progress: ','按近 7 天模型/快取配比與週額度進度推算：'))+usd(fin.weeklyEst.totalUsd)+' USD · '+detail;
     }else{
       weeklyVal.textContent='—';
-      weeklyCard.title=fin.waitingSamples?w('本周额度样本较少，消耗达到阈值后自动推算','Not enough weekly quota usage yet; estimates appear once usage crosses threshold','本週額度樣本較少，消耗達到門檻後自動推算'):w('需登录账号并同步周额度后推算','Sign in and sync weekly quota to estimate','需登入帳號並同步週額度後推算');
+      weeklyCard.title=notice|| (fin.waitingSamples?w('本周额度样本较少，消耗达到阈值后自动推算','Not enough weekly quota usage yet; estimates appear once usage crosses threshold','本週額度樣本較少，消耗達到門檻後自動推算'):w('需登录账号并同步周额度后推算','Sign in and sync weekly quota to estimate','需登入帳號並同步週額度後推算'));
     }
     weeklyCard.append(node('label','',w('预测周额度','Est. weekly','預測週額度')),weeklyVal);
     metricCards.push(spendCard,weeklyCard);
@@ -581,13 +591,14 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     }
     syncYear();
     const unattributed=value.scope==='account'&&Number.isSafeInteger(value.unattributedRequests)&&value.unattributedRequests>0?' · '+w(`另有 ${full(value.unattributedRequests)} 次未归属历史在「本机全部」`,`${full(value.unattributedRequests)} unattributed in All local`,`另有 ${full(value.unattributedRequests)} 次未歸屬歷史在「本機全部」`):'';
-    text('coverage',w(`已记录 ${full(value.requests)} 次请求${value.firstDate?' · 始于 '+value.firstDate:''}`,`${full(value.requests)} requests recorded${value.firstDate?' · since '+value.firstDate:''}`,`已記錄 ${full(value.requests)} 次請求${value.firstDate?' · 起始於 '+value.firstDate:''}`)+unattributed);
+    text('coverage',value.requests==null?'':w(`已记录 ${full(value.requests)} 次请求${value.firstDate?' · 始于 '+value.firstDate:''}`,`${full(value.requests)} requests recorded${value.firstDate?' · since '+value.firstDate:''}`,`已記錄 ${full(value.requests)} 次請求${value.firstDate?' · 起始於 '+value.firstDate:''}`)+unattributed);
     text('timezone',value.timeZone+' · '+(value.syncing||value.retryingConversations>0?w('正在同步历史…','Syncing history…','正在同步歷程記錄…'):w('本地统计','Local usage','本機統計')));
     const alerts=[];if(value.unknownRequests)alerts.push(w(`${value.unknownRequests} 次请求日期未知，共 ${compact(value.unknownTokens)} Token`,`${value.unknownRequests} undated requests · ${compact(value.unknownTokens)} tokens`,`${value.unknownRequests} 次請求日期未知，共 ${compact(value.unknownTokens)} Token`));
     const confirmedMissing=value.confirmedMissingConversations??(value.syncing?0:value.missingConversations);
     if(value.partialRequests||value.unreadableFiles||confirmedMissing>0&&!value.syncing||value.persistenceError)alerts.push(w('部分记录暂不可读取，用量可能不完整','Some records are unavailable; usage may be incomplete','部分記錄暫無法讀取，用量可能不完整'));
     $('alert').hidden=!alerts.length;text('alert',alerts.join(' · '));
-    if(tab==='overview')renderHeat({preserveHover});else renderChart({preserveHover});
+    if(notice)showUsageNotice(notice);
+    else if(tab==='overview')renderHeat({preserveHover});else renderChart({preserveHover});
     restoreScroll(body,savedTop);
     lastScrollTop=body.scrollTop;
   }

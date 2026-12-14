@@ -4,8 +4,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {createReadStream} from 'node:fs';
 import {lstat,mkdir,readdir,unlink} from 'node:fs/promises';
-import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {join,toNamespacedPath} from 'node:path';
 import {createRequire} from 'node:module';
 import {setImmediate as yieldToEventLoop} from 'node:timers/promises';
 import {TrajectoryJson} from './trajectory-json.mjs';
@@ -20,7 +19,6 @@ const KEYS=['uncached','cacheRead','cacheWrite','output'];
 const MAX_SOURCE_BYTES=256*1024*1024;
 const DIRECT_JSON_MAX_BYTES=1024*1024;
 const RESULT_BUDGET_BYTES=4*1024*1024;
-const STREAM_BATCH_SIZE=512;
 const BUCKET_MS=15*60*1000;
 
 export const INDEX_CANCELLED=Symbol('usage-index-cancelled');
@@ -218,7 +216,7 @@ async function openIndexDb(directory,timeZone,{busyTimeoutMs=5000}={}){
   for(let attempt=0;attempt<2;attempt++){
     let db=null;
     try{
-      db=new DatabaseSync(indexPath);
+      db=new DatabaseSync(toNamespacedPath(indexPath));
       applyPragmas(db,busyTimeoutMs);
       ensureSchema(db,timeZone);
       return db;
@@ -305,6 +303,123 @@ export async function indexExists(directory){
   try{return (await lstat(join(directory,INDEX_FILENAME))).isFile();}catch{return false;}
 }
 
+// Build the winners of one validated source before touching the shared index.
+// TEMP stays private to this connection. Normal ledgers fit in its page cache;
+// unusually large ones can spill without retaining the entire file in V8.
+function createSourceStage(db,resolveDay,onCheck){
+  db.exec(`
+    PRAGMA temp.cache_size=-8192;
+    -- Preserve source order in a new index so subsequent sequential reads
+    -- also visit adjacent source_rows pages, even with random request hashes.
+    CREATE TEMP TABLE incoming (
+      request_id TEXT PRIMARY KEY, at INTEGER, day TEXT, model TEXT NOT NULL,
+      uncached INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
+      total INTEGER, partial INTEGER
+    );
+    CREATE TEMP TABLE matched (existing INTEGER PRIMARY KEY);
+  `);
+  const fields=['at','day','model','uncached','cache_read','cache_write','output','total','partial'];
+  const columns=alias=>fields.map(k=>alias+'.'+k).join(',');
+  const replace=`(${fields})=(${columns('excluded')})`;
+  // For a warm source, retain only a compact rowid for each unchanged winner.
+  // Staging every full row would churn temporary files on long conversations.
+  const remember=db.prepare(`
+    INSERT OR IGNORE INTO temp.matched
+    SELECT rowid FROM source_rows
+    WHERE source_id=? AND request_id=? AND (${fields}) IS (?,?,?,?,?,?,?,?,?)
+      AND request_id NOT IN (SELECT request_id FROM temp.incoming)
+  `);
+  // Within the new file only, keep the first row with the highest token total.
+  // The old file is not a candidate: corrections can reduce the total or
+  // change the timestamp, model, split or partial flag at the same total.
+  const upsert='ON CONFLICT(request_id) DO UPDATE SET '+replace+' WHERE excluded.total>incoming.total';
+  const putNew=db.prepare(`INSERT INTO temp.incoming VALUES(?,?,?,?,?,?,?,?,?,?) ${upsert}`);
+  const put=db.prepare(`
+    INSERT INTO temp.incoming
+    SELECT ?,?,?,?,?,?,?,?,?,?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM source_rows
+      WHERE source_id=? AND request_id=? AND total>=?
+        AND rowid IN (SELECT existing FROM temp.matched)
+    )
+    ${upsert}
+  `);
+  const insert=`
+    INSERT INTO source_rows(source_id,account,request_id,${fields})
+    SELECT ?,?,i.request_id,${columns('i')} FROM temp.incoming i`;
+  const insertAll=db.prepare(insert);
+  const merge=db.prepare(`${insert}
+    LEFT JOIN source_rows old ON old.source_id=? AND old.request_id=i.request_id
+    WHERE old.request_id IS NULL OR (${columns('i')}) IS NOT (${columns('old')})
+    ON CONFLICT(source_id,request_id) DO UPDATE SET ${replace}
+  `);
+  const removeAbsent=db.prepare(`
+    DELETE FROM source_rows WHERE source_id=?
+      AND rowid NOT IN (SELECT existing FROM temp.matched)
+      AND request_id NOT IN (SELECT request_id FROM temp.incoming)
+  `);
+  const accept=sourceId=>row=>{
+    onCheck?.();
+    if(!validRow(row))throw Error('Invalid usage record');
+    const total=rowTotal(row);
+    const values=[row.id,row.at,row.at===null?null:resolveDay(row.at),row.model,
+      row.uncached??0,row.cacheRead??0,row.cacheWrite??0,row.output??0,total,row.partial?1:0];
+    if(sourceId===null)putNew.run(...values);
+    else if(!remember.run(sourceId,...values).changes)put.run(...values,sourceId,row.id,total);
+  };
+  return {
+    accept,
+    apply(sourceId,account,isNew){
+      if(isNew)return insertAll.run(sourceId,account).changes;
+      const removed=removeAbsent.run(sourceId).changes;
+      onCheck?.();
+      return removed+merge.run(sourceId,account,sourceId).changes;
+    },
+  };
+}
+
+async function readSource(item,size,readRecord,accept,onCheck){
+  if(item.isSqlite){
+    const srcDb=new DatabaseSync(toNamespacedPath(item.fullPath),{readOnly:true});
+    try{
+      if(srcDb.prepare('SELECT account FROM meta').get()?.account!==item.account){
+        throw Error('Invalid usage account');
+      }
+      let count=0;
+      for(const r of srcDb.prepare('SELECT j FROM records ORDER BY rowid').iterate()){
+        accept(JSON.parse(r.j));
+        count++;
+      }
+      return count;
+    }finally{srcDb.close();}
+  }
+  if(size<=BigInt(DIRECT_JSON_MAX_BYTES)&&typeof readRecord==='function'){
+    const text=await readRecord(item.fullPath);
+    onCheck?.();
+    const record=JSON.parse(text);
+    if(record?.schema!==1||record.account!==item.account||!Array.isArray(record.records)){
+      throw Error('Invalid usage ledger');
+    }
+    for(const row of record.records)accept(row);
+    return record.records.length;
+  }
+  const fields=Object.fromEntries(['id','at','model',...KEYS,'partial','timeBasis'].map(k=>[k,'scalar']));
+  const parser=new TrajectoryJson({
+    projection:{schema:'scalar',account:'scalar',records:{'*':fields}},
+    recordKeys:['records'],
+    onRecord:(kind,i,row)=>accept(row),
+  });
+  for await(const chunk of createReadStream(item.fullPath,{encoding:'utf8',highWaterMark:16384})){
+    onCheck?.();
+    parser.write(chunk);
+  }
+  const value=parser.end();
+  if(value.schema!==1||value.account!==item.account||!Array.isArray(value.records)){
+    throw Error('Invalid usage account');
+  }
+  return parser.emitted;
+}
+
 async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=null,excludeAccount='',resolveDay,readRecord=null,dirtyFiles=null,onCheck=null,yieldEveryMs=0}){
   const deleteRowsBySource=db.prepare('DELETE FROM source_rows WHERE source_id=?');
   const deleteFileBySource=db.prepare('DELETE FROM source_files WHERE source_id=?');
@@ -312,19 +427,12 @@ async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=nul
     'INSERT INTO source_files(account,filename,size,mtime_ns,ctime_ns,ino,unreadable,row_count,is_sqlite) VALUES(?,?,?,?,?,?,?,?,?)'
   );
   const updateFile=db.prepare(
-    'UPDATE source_files SET size=?,mtime_ns=?,ctime_ns=?,ino=?,unreadable=?,row_count=?,is_sqlite=? WHERE source_id=?'
+    'UPDATE source_files SET filename=?,size=?,mtime_ns=?,ctime_ns=?,ino=?,unreadable=?,row_count=?,is_sqlite=? WHERE source_id=?'
   );
-  const renameFile=db.prepare(
-    'UPDATE source_files SET filename=?,size=?,mtime_ns=?,ctime_ns=?,ino=?,unreadable=0,row_count=?,is_sqlite=? WHERE source_id=?'
-  );
-  const upsertRow=db.prepare(
-    'INSERT INTO source_rows(source_id,account,request_id,at,day,model,uncached,cache_read,cache_write,output,total,partial) ' +
-    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ' +
-    'ON CONFLICT(source_id,request_id) DO UPDATE SET ' +
-    'at=excluded.at,day=excluded.day,model=excluded.model,uncached=excluded.uncached,cache_read=excluded.cache_read,' +
-    'cache_write=excluded.cache_write,output=excluded.output,total=excluded.total,partial=excluded.partial ' +
-    'WHERE excluded.total>source_rows.total'
-  );
+  // Changes in one account can affect every cached scope (ownership conflicts).
+  // Invalidate in the same transaction, including when a later source is cancelled.
+  const clearSummaries=db.prepare('DELETE FROM scope_summary_cache');
+  let stage;
 
   // Sweep any leftover staging rows from a previously terminated worker without
   // starting a write transaction on the common clean path.
@@ -333,6 +441,7 @@ async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=nul
     try{
       db.exec("DELETE FROM source_rows WHERE source_id IN (SELECT source_id FROM source_files WHERE filename LIKE '.staging:%');");
       db.exec("DELETE FROM source_files WHERE filename LIKE '.staging:%';");
+      clearSummaries.run();
       db.exec('COMMIT');
     }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
   }
@@ -352,16 +461,17 @@ async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=nul
     existingRows=[];
   }
 
-  const existingMap=new Map();
+  const existingMap=new Map(existingRows.map(row=>[`${row.account}/${row.filename}`,row]));
   const removedIds=[];
-  const touchedAccounts=new Set();
   for(const row of existingRows){
-    const key=`${row.account}/${row.filename}`;
-    if(!activeMap.has(key)){
-      removedIds.push(row.source_id);
-      touchedAccounts.add(row.account);
+    if(activeMap.has(`${row.account}/${row.filename}`))continue;
+    // A migration (or fallback to the retained JSON) changes the extension,
+    // not the conversation or its ownership. Prefer an exact match if both exist.
+    const alternate=`${row.account}/${row.filename.slice(0,64)}.${row.is_sqlite?'json':'sqlite'}`;
+    if(activeMap.has(alternate)&&!existingMap.has(alternate)){
+      existingMap.set(alternate,row);
     }else{
-      existingMap.set(key,row);
+      removedIds.push(row.source_id);
     }
   }
 
@@ -372,39 +482,26 @@ async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=nul
         deleteRowsBySource.run(sid);
         deleteFileBySource.run(sid);
       }
+      clearSummaries.run();
       db.exec('COMMIT');
     }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
   }
 
-  // For a cold bulk build (>16 files on an empty index), defer secondary index creation
-  // until after sequential inserts to avoid random SHA-256 B-tree page thrashing.
-  const bulkBuild=existingRows.length===0&&activeMap.size>16&&db.prepare('SELECT 1 FROM source_files LIMIT 1').get()===undefined;
-  if(bulkBuild){
-    dropRowIndexes(db);
-  }
+  const emptyIndex=existingRows.length===0&&!db.prepare('SELECT 1 FROM source_files LIMIT 1').get();
+  let bulkBuild=false;
 
   const markUnreadable=(existing,item,statSig)=>{
-    touchedAccounts.add(item.account);
     db.exec('BEGIN IMMEDIATE');
     try{
       if(existing){
         deleteRowsBySource.run(existing.source_id);
-        updateFile.run(statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,1,0,item.isSqlite,existing.source_id);
+        updateFile.run(item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,1,0,item.isSqlite,existing.source_id);
       }else{
         insertFile.run(item.account,item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,1,0,item.isSqlite);
       }
+      clearSummaries.run();
       db.exec('COMMIT');
     }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
-  };
-
-  const insertRowRecord=(sourceId,account,row)=>{
-    const total=rowTotal(row);
-    const day=row.at===null?null:resolveDay(row.at);
-    upsertRow.run(
-      sourceId,account,row.id,row.at,day,row.model,
-      row.uncached??0,row.cacheRead??0,row.cacheWrite??0,row.output??0,
-      total,row.partial?1:0
-    );
   };
 
   let lastYield=Date.now();
@@ -425,9 +522,8 @@ async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=nul
       if(e.code==='ENOENT'){
         const existing=existingMap.get(key);
         if(existing){
-          touchedAccounts.add(item.account);
           db.exec('BEGIN IMMEDIATE');
-          try{deleteRowsBySource.run(existing.source_id);deleteFileBySource.run(existing.source_id);db.exec('COMMIT');}
+          try{deleteRowsBySource.run(existing.source_id);deleteFileBySource.run(existing.source_id);clearSummaries.run();db.exec('COMMIT');}
           catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
         }
         continue;
@@ -443,155 +539,53 @@ async function syncActiveFilesIntoDb(db,{activeMap,allBuckets,accountsFilter=nul
       ino:String(info.ino),
     };
     const existing=existingMap.get(key);
-    const forcedDirty=Boolean(dirtyFiles?.has(key));
-    if(
-      !forcedDirty&&existing&&
-      existing.size===statSig.size&&
-      existing.mtime_ns===statSig.mtimeNs&&
-      existing.ctime_ns===statSig.ctimeNs&&
-      existing.ino===statSig.ino
-    ){
-      continue;
-    }
+    const sameFile=existing&&existing.filename===item.filename&&
+      existing.size===statSig.size&&existing.mtime_ns===statSig.mtimeNs&&
+      existing.ctime_ns===statSig.ctimeNs&&existing.ino===statSig.ino;
+    if(sameFile&&!dirtyFiles?.has(key))continue;
 
     if(info.isSymbolicLink()||!info.isFile()||info.size>BigInt(MAX_SOURCE_BYTES)){
       markUnreadable(existing,item,statSig);
       continue;
     }
 
-    touchedAccounts.add(item.account);
-    try{
-      if(!item.isSqlite&&info.size<=BigInt(DIRECT_JSON_MAX_BYTES)&&typeof readRecord==='function'){
-        // Small JSON path: uses readRecord (preserving ledger.readSummaryRecord hooks), no open SQLite txn across await.
-        const text=await readRecord(item.fullPath);
-        onCheck?.();
-        const record=JSON.parse(text);
-        if(record?.schema!==1||record.account!==item.account||!Array.isArray(record.records)||!record.records.every(validRow)){
-          throw Error('Invalid usage ledger');
-        }
-        db.exec('BEGIN IMMEDIATE');
-        try{
-          let sourceId;
-          if(existing){
-            sourceId=existing.source_id;
-            deleteRowsBySource.run(sourceId);
-          }else{
-            sourceId=Number(insertFile.run(item.account,item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,0,0,0).lastInsertRowid);
-          }
-          for(const row of record.records)insertRowRecord(sourceId,item.account,row);
-          updateFile.run(statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,0,record.records.length,0,sourceId);
-          db.exec('COMMIT');
-        }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
-      }else if(!item.isSqlite){
-        // Large JSON path: stream in 16 KiB chunks with bounded 512-row staging flushes; never parses whole file into V8.
-        const stagingName=`.staging:${randomUUID()}`;
-        let stagingId=null;
-        db.exec('BEGIN IMMEDIATE');
-        try{
-          stagingId=Number(insertFile.run(item.account,stagingName,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,1,0,0).lastInsertRowid);
-          db.exec('COMMIT');
-        }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
-
-        let batch=[];
-        let count=0;
-        const flushBatch=()=>{
-          if(!batch.length)return;
-          db.exec('BEGIN IMMEDIATE');
-          try{
-            for(const row of batch)insertRowRecord(stagingId,item.account,row);
-            db.exec('COMMIT');
-          }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
-          batch=[];
-        };
-        try{
-          const fields=Object.fromEntries(['id','at','model',...KEYS,'partial','timeBasis'].map(k=>[k,'scalar']));
-          const parser=new TrajectoryJson({
-            projection:{schema:'scalar',account:'scalar',records:{'*':fields}},
-            recordKeys:['records'],
-            onRecord:(kind,i,row)=>{
-              onCheck?.();
-              if(!validRow(row))throw Error('Invalid usage record');
-              count++;
-              batch.push(row);
-              if(batch.length>=STREAM_BATCH_SIZE)flushBatch();
-            },
-          });
-          for await(const chunk of createReadStream(item.fullPath,{encoding:'utf8',highWaterMark:16384})){
-            onCheck?.();
-            parser.write(chunk);
-          }
-          const value=parser.end();
-          if(value.schema!==1||value.account!==item.account||!Array.isArray(value.records)){
-            throw Error('Invalid usage account');
-          }
-          flushBatch();
-          // Atomically swap staging source_id into live filename.
-          db.exec('BEGIN IMMEDIATE');
-          try{
-            if(existing){
-              deleteRowsBySource.run(existing.source_id);
-              deleteFileBySource.run(existing.source_id);
-            }
-            renameFile.run(item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,count,0,stagingId);
-            db.exec('COMMIT');
-          }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
-        }catch(e){
-          db.exec('BEGIN IMMEDIATE');
-          try{
-            deleteRowsBySource.run(stagingId);
-            deleteFileBySource.run(stagingId);
-            db.exec('COMMIT');
-          }catch{try{db.exec('ROLLBACK');}catch{}}
-          throw e;
-        }
-      }else{
-        // SQLite conversation ledger: stream synchronously via cursor directly into indexDb.
-        const srcDb=new DatabaseSync(item.fullPath,{readOnly:true});
-        try{
-          if(srcDb.prepare('SELECT account FROM meta').get()?.account!==item.account){
-            throw Error('Invalid usage account');
-          }
-          db.exec('BEGIN IMMEDIATE');
-          try{
-            let sourceId;
-            if(existing){
-              sourceId=existing.source_id;
-              deleteRowsBySource.run(sourceId);
-            }else{
-              sourceId=Number(insertFile.run(item.account,item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,0,0,1).lastInsertRowid);
-            }
-            let count=0;
-            for(const r of srcDb.prepare('SELECT j FROM records ORDER BY rowid').iterate()){
-              onCheck?.();
-              const value=JSON.parse(r.j);
-              if(!validRow(value))throw Error('Invalid usage record');
-              insertRowRecord(sourceId,item.account,value);
-              count++;
-            }
-            updateFile.run(statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,0,count,1,sourceId);
-            db.exec('COMMIT');
-          }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
-        }finally{
-          srcDb.close();
-        }
-      }
-    }catch(error){
-      if(isCancelError(error))throw error;
-      markUnreadable(existing,item,statSig);
+    // Defer secondary indexes on cold bulk builds, including a single
+    // large ledger, to avoid repeated writes to random SHA-256 B-tree pages.
+    if(emptyIndex&&!bulkBuild&&(activeMap.size>16||info.size>BigInt(DIRECT_JSON_MAX_BYTES))){
+      dropRowIndexes(db);
+      bulkBuild=true;
     }
+    stage??=createSourceStage(db,resolveDay,onCheck);
+    let count;
+    // During validation only TEMP is written. A warm comparison may hold a
+    // shared read lock, but the main write lock waits until the source is valid.
+    db.exec('BEGIN');
+    try{
+      db.exec('DELETE FROM temp.incoming; DELETE FROM temp.matched;');
+      count=await readSource(item,info.size,readRecord,stage.accept(existing?.source_id??null),onCheck);
+      onCheck?.();
+    }catch(error){
+      try{db.exec('ROLLBACK');}catch{}
+      if(isCancelError(error)||isLockError(error))throw error;
+      markUnreadable(existing,item,statSig);
+      continue;
+    }
+
+    try{
+      const sourceId=existing?.source_id??Number(insertFile.run(
+        item.account,item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,0,count,item.isSqlite
+      ).lastInsertRowid);
+      const changes=stage.apply(sourceId,item.account,!existing);
+      if(existing&&(!sameFile||existing.unreadable||existing.row_count!==count)){
+        updateFile.run(item.filename,statSig.size,statSig.mtimeNs,statSig.ctimeNs,statSig.ino,0,count,item.isSqlite,sourceId);
+      }
+      if(changes||!existing||existing.unreadable||existing.is_sqlite!==item.isSqlite)clearSummaries.run();
+      onCheck?.();
+      db.exec('COMMIT');
+    }catch(error){try{db.exec('ROLLBACK');}catch{}throw error;}
   }
   }finally{
     if(bulkBuild)await createRowIndexesCooperative(db,{yieldEveryMs,onCheck});
-  }
-
-  if(touchedAccounts.size){
-    db.exec('BEGIN IMMEDIATE');
-    try{
-      // Cross-account conflict reconciliation means a change in one bucket can
-      // affect another authenticated bucket's summary or unattributed counts.
-      db.exec('DELETE FROM scope_summary_cache');
-      db.exec('COMMIT');
-    }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
   }
 }
 

@@ -16,6 +16,9 @@ export class TrajectoryReader {
  failures=new Map();
  entries=new Map();usagePending=new Map();epoch=0;endpoint=null;summaries=null;summaryAt=-Infinity;summaryPending=null;cachedBytes=0;
  reset(){this.epoch++;this.entries.clear();this.usagePending.clear();this.failures.clear();this.summaries=null;this.summaryAt=-Infinity;this.summaryPending=null;this.cachedBytes=0;}
+ // Reader snapshots are replaced, never edited in place. Only these objects
+ // can be used as identity keys for derived statistics across polls.
+ isCached(id,value){return !!value&&this.entries.get(id)?.data===value;}
  trim(keep){
   const limit=Math.min(this.budgetBytes,this.cacheBudgetBytes);
   const evict=skipRunning=>{

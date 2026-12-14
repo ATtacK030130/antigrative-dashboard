@@ -27,6 +27,10 @@ const schema={trajectory:{cascadeId:scalar,trajectoryId:scalar,steps,generatorMe
  generatorMetadata:generators,generatorMetadatas:generators,status:scalar,numTotalSteps:scalar,numTotalGeneratorMetadata:scalar,
  trajectorySummaries:summaries};
 const DROP=Symbol('discard');
+// A short slice can keep its entire RPC chunk alive in the trajectory cache.
+// Copy only projected strings, preserving UTF-16 code units (even lone surrogates).
+const detachedString=value=>value&&Buffer.from(value,'utf16le').toString('utf16le');
+const retainedId=value=>detachedString(normalizeConversationId(value));
 export class TrajectoryJson {
  constructor({maxRetainedBytes=Infinity,projection=schema,onRecord=null,recordKeys=null}={}){this.maxRetainedBytes=maxRetainedBytes;this.projection=projection;this.onRecord=onRecord;this.recordCounts={steps:0,generatorMetadata:0};this.streamedKinds=new Set();this.recordKeys=recordKeys;this.emitted=0;if(recordKeys&&(!Array.isArray(recordKeys)||recordKeys.length>8||recordKeys.some(k=>typeof k!=='string'||!Object.hasOwn(projection,k))))throw Error('Invalid streamed record keys');}
  stack=[];token=null;result=undefined;done=false;retained=0;
@@ -55,7 +59,7 @@ export class TrajectoryJson {
    if(!this.valueAllowed()||this.stack.length>=64)this.fail();const node=this.node(),array=c==='[';
    const out=typeof node==='object'&&(!objectOnly.has(node)||!array)&&(!arrayOnly.has(node)||array)?(array?[]:{}):null;if(out)this.charge(64);
    let streamKind=null;
-   const customKind=this.recordKeys&&f?.node===this.projection&&this.recordKeys.includes(f.key)?f.key:null;
+   const customKind=this.recordKeys&&f?.node===this.projection?this.recordKeys.find(key=>key===f.key):null;
    if(this.onRecord&&(this.recordKeys?customKind:node===steps||node===generators)){
     if(!array)this.fail();streamKind=customKind||(node===steps?'steps':'generatorMetadata');
     if(this.streamedKinds.has(streamKind))this.fail();this.streamedKinds.add(streamKind);
@@ -92,13 +96,13 @@ export class TrajectoryJson {
  }
  endString(){
   const t=this.token;this.token=null;
-  if(t.key){const f=this.stack.at(-1);f.key=t.overflow?null:f.node===summaries?normalizeConversationId(t.buffer):t.buffer;f.expect='colon';return;}
+  if(t.key){const f=this.stack.at(-1);f.key=t.overflow?null:f.node===summaries?retainedId(t.buffer):t.buffer;f.expect='colon';return;}
   let value=DROP;
   if(t.node===nonempty)value=t.any?'1':'';
-  else if(t.node==='textEstimate')value={tokens:Math.ceil(t.ascii/4+t.other/1.5),prefix:t.buffer};
+  else if(t.node==='textEstimate')value={tokens:Math.ceil(t.ascii/4+t.other/1.5),prefix:detachedString(t.buffer)};
   else if(t.node===presence)value=t.any;
-  else if(t.node===guid){const id=!t.overflow&&normalizeConversationId(t.buffer);if(id){value=id;this.charge(value.length*2);}}
-  else if(stringAllowed(t.node)){value=t.buffer;this.charge(value.length*2);}
+  else if(t.node===guid){const id=!t.overflow&&retainedId(t.buffer);if(id){value=id;this.charge(value.length*2);}}
+  else if(stringAllowed(t.node)){this.charge(t.buffer.length*2);value=detachedString(t.buffer);}
   this.finishValue(value);
  }
  literalEnd(){
