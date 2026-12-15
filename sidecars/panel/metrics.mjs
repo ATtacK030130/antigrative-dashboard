@@ -77,11 +77,16 @@ export function trajectoryMetrics(response, storage = null) {
     measuredRequests:0, inputRequests:0, outputRequests:0, missingInputRequests:0, missingOutputRequests:0,
     uncachedRequests:0, cachedRequests:0, cacheWriteRequests:0 };
   let lastChat = null, lastActualChat = null, lastNonCompactionChat = null, lastUnlinked = null, afterCompaction = false;
-  let compactionIndex = -1, compactionTime = null;
-  // A generic CHECKPOINT is not evidence that the context was compressed.
-  // Iterate sequentially to avoid an indexed SQL lookup per disk-backed step.
+  let compactionIndex = -1, compactionTime = null, checkpointOnly = false;
+  // Desktop also records /compact as a bare CHECKPOINT. Probe it, but do not
+  // downgrade an explicit compaction followed by its adjacent checkpoint.
   if (!isRunningStatus(response.status)) for (const [i, step] of steps.entries()) {
-    if (compactionStep(step)) { compactionIndex = i; compactionTime = stepTime(step); }
+    const checkpoint = stepType(step) === 'CHECKPOINT';
+    if (checkpoint && compactionIndex >= 0 && !checkpointOnly && i === compactionIndex + 1) continue;
+    if (!checkpoint && !compactionStep(step)) continue;
+    compactionIndex = i;
+    compactionTime = stepTime(step);
+    checkpointOnly = checkpoint;
   }
   for (const [index, generator] of generators.entries()) {
     const chat = generator?.chatModel;
@@ -207,7 +212,9 @@ export function trajectoryMetrics(response, storage = null) {
   const afterByTime = unlinkedTime > Date.parse(compactionTime);
   const unknownOrder = lastUnlinked && lastUnlinked === lastNonCompactionChat && !(unlinkedTime <= Date.parse(compactionTime));
   const postCompaction = compactionIndex >= 0 && !afterCompaction && !afterByTime && !unknownOrder && lastNonCompactionChat !== null;
-  const contextChat = postCompaction ? lastNonCompactionChat
+  // A checkpoint may be unrelated to compaction. Preserve its normal request
+  // reading until the host confirms a substantial drop.
+  const contextChat = postCompaction && !checkpointOnly ? lastNonCompactionChat
     : lastChat && !hasActualContextUsage(lastChat) && lastHasHostEstimate && !isRunningStatus(response.status) && lastActualChat
       ? lastActualChat
       : lastChat;
@@ -247,7 +254,7 @@ export function trajectoryMetrics(response, storage = null) {
       model: contextChat?.modelDisplayName || contextChat?.responseModel || String(contextChat?.model || ''),
       sampledAt: contextChat?.chatStartMetadata?.createdAt,
     }),
-    ...(postCompaction ? { postCompaction: `${compactionIndex}:${compactionTime ?? ''}` } : {}),
+    ...(postCompaction ? { postCompaction: { key: `${compactionIndex}:${compactionTime ?? ''}`, checkpointOnly } } : {}),
     contextTrend: contextTrendMetrics(steps, generators, { status: response.status }),
     complete: Number(response.numTotalGeneratorMetadata ?? generators.length) === generators.length,
   };

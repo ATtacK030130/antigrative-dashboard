@@ -324,14 +324,14 @@ export class MetricsStore {
     return entry.pending;
   }
 
-  rememberCompaction(entry, key, status) {
+  rememberCompaction(entry, event, status) {
     // A running poll hides any previous estimate without starting the same
     // compaction budget over if the run produces no newer model request.
     if (isRunningStatus(status)) return;
-    if (!key) entry.compaction = null;
-    else if (entry.compaction?.key !== key) {
+    if (!event) entry.compaction = null;
+    else if (entry.compaction?.key !== event.key || entry.compaction.checkpointOnly !== event.checkpointOnly) {
       const prior = entry.compaction?.sample;
-      entry.compaction = { key, attempts: 0, nextAt: 0, prior };
+      entry.compaction = { ...event, attempts: 0, nextAt: 0, prior };
     }
   }
 
@@ -358,7 +358,10 @@ export class MetricsStore {
       const prior = probe.prior;
       const ceiling = prior && prior.requestAt === previous.sampledAt
         ? Math.min(before, prior.context.usedTokens) : before;
-      if (context?.usedTokens > 0 && context.usedTokens < ceiling) {
+      // A plain checkpoint is only a hint. Require a >10% drop against both
+      // the host estimate and the displayed usage, not merely estimate jitter.
+      const limit = probe.checkpointOnly ? Math.min(ceiling, previous.usedTokens) * 0.9 : ceiling;
+      if (context?.usedTokens > 0 && context.usedTokens < limit) {
         probe.sample = { context, raw: sample.tokenGroups?.length ? raw : null, requestAt: previous.sampledAt };
         probe.prior = null;
       }

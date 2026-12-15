@@ -379,7 +379,8 @@ module.exports = function installAgPulseInlineWidget() {
       if(root.stateNode?.current&&root.stateNode.current!==root)start=start.alternate;
     }
     let id=null,reachedBoundary=false;
-    for(let fiber=start,hops=0;fiber&&hops<40;fiber=fiber.return,hops++){
+    // Desktop can wrap a Side Question in more than 40 Fibers before its pane.
+    for(let fiber=start,hops=0;fiber&&hops<128;fiber=fiber.return,hops++){
       if(fiber.stateNode instanceof Node&&!boundary.contains(fiber.stateNode))break;
       const atBoundary=fiber.stateNode===boundary||fiber===boundary[key];
       // Only cross the host boundary to the component that directly renders it.

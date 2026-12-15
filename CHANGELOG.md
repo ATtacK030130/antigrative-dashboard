@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.29 — 2026-12-15
+
+- Resolve `/btw` statistics in deeply nested Desktop side panes by allowing up to 128 React Fiber levels. Pane ownership, conflicting IDs and main conversation isolation checks still apply (#39).
+- Probe context usage after a Desktop `CHECKPOINT` even without an explicit compaction step. Only a drop greater than 10% replaces the displayed reading with a host estimate. Retries remain bounded and the next normal request restores API usage (#41).
+
 ## 0.9.28 — 2026-12-14
 
 - Fix repeated disk write amplification in usage indexing (`sidecars/panel/usage.mjs`, `sidecars/panel/usage-index.mjs`, `sidecars/panel/usage-disk-worker.mjs`, `sidecars/panel/main.mjs`, `ide/main.mjs`):

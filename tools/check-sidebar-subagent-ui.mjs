@@ -158,6 +158,24 @@ try{
     const wide=document.createElement('div');wide.id='side-question-over-budget';
     wide.append(...Array.from({length:128},()=>document.createElement('span')));
     transcript.after(wide);transcript.remove();sideQuestionOwner.memoizedProps.cascadeId=ids.child;
+    // #39: the ID is repeated early, but the actual pane boundary is over 40 hops away.
+    const box=document.querySelector('#aux-pane [data-testid="agent-input-box"]');
+    const start=box.__reactFiber$fixture;
+    window.shallowReturn=start.return;
+    let parent=shallowReturn;
+    for(let hop=64;hop>0;hop--){
+     parent={return:parent,memoizedProps:[2,18,26,35].includes(hop)?{cascadeId:ids.child}:{}};
+     if(hop===52)window.deepWrapper=parent;
+    }
+    start.return=parent;
+   });
+   await expectMetrics('90.0','87%');
+   await expectPane('main-pane','50.0','12%');
+   await page.evaluate(()=>{deepWrapper.memoizedProps.cascadeId=ids.other;});
+   await expectMetrics('—','—');
+   await page.evaluate(()=>{
+    const box=document.querySelector('#aux-pane [data-testid="agent-input-box"]');
+    box.__reactFiber$fixture.return=shallowReturn;
    });
    await expectMetrics('90.0','87%');
    await page.evaluate(()=>{document.getElementById('side-question-over-budget').remove();sideQuestionOwner.memoizedProps.cascadeId=ids.other;});

@@ -34,12 +34,8 @@ test('compaction refreshes the bar without another chat, retries a stale frame a
   const { calls, samples, steps, generators, snapshot } = fixture(t);
   assert.equal((await snapshot()).speed.context.usedTokens, 70000);
   assert.deepEqual(calls.stream, []);
-  steps.push(step('CHECKPOINT', '02'));
-  await snapshot({ force: true });
-  assert.deepEqual(calls.stream, [], 'ordinary checkpoints do not start a probe');
-
   steps.push(step('CONTEXT_COMPACTION', '04'), step('CHECKPOINT', '05'));
-  generators.push(request(2, 72000, '03'));
+  generators.push(request(1, 72000, '03'));
   samples.push(usage(70000), { contextWindowUsage: { estimatedTokensUsed: '12000', tokenGroups: [{ type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 12000 }] } });
   const waiting = await snapshot({ force: true });
   assert.equal(waiting.speed.context.estimated, false, 'do not publish the previous window as a new estimate');
@@ -67,6 +63,58 @@ test('compaction refreshes the bar without another chat, retries a stale frame a
   assert.equal(next.speed.context.usedTokens, 15000);
   assert.equal(next.speed.context.estimated, false);
   assert.deepEqual(calls.stream, [id, id]);
+});
+
+test('Desktop CHECKPOINT alone refreshes the meter, then the next request restores exact usage (#41)', async t => {
+  const { calls, steps, generators, samples, snapshot, status } = fixture(t);
+  generators[0] = request(0, 410575, '00');
+  generators[0].chatModel.chatStartMetadata.contextWindowMetadata.maxContextTokens = 512000;
+  steps.push(step('CHECKPOINT', '02'));
+  samples.push(usage('38432'));
+  status.value = 'RUNNING';
+  assert.equal((await snapshot()).speed.context.usedTokens, 410575);
+  assert.deepEqual(calls.stream, []);
+  status.value = 'IDLE';
+  const { speed } = await snapshot({ force: true });
+  assert.equal(speed.context.usedTokens, 38432);
+  assert.equal(speed.context.estimated, true);
+  assert.equal(speed.context.maxTokens, 512000);
+  t.mock.timers.tick(60000);
+  assert.equal((await snapshot()).speed.context.usedTokens, 38432);
+  assert.deepEqual(calls, { stream: [id], base: 0 });
+  steps.push(step('PLANNER_RESPONSE', '04'));
+  generators.push(request(2, 40000, '03'));
+  const next = await snapshot({ force: true });
+  assert.equal(next.speed.context.usedTokens, 40000);
+  assert.equal(next.speed.context.estimated, false);
+  assert.deepEqual(calls.stream, [id]);
+});
+
+test('an ordinary checkpoint keeps its API reading through stale or slightly lower frames', async t => {
+  const { calls, steps, samples, generators, snapshot } = fixture(t);
+  steps.push(step('CHECKPOINT', '02'));
+  generators.push(request(1, 72000, '01'));
+  generators[1].chatModel.chatStartMetadata.contextWindowMetadata.estimatedTokensUsed = 90000;
+  samples.push(usage(72000), usage(70000), usage(64800));
+  for (const delay of [0, 3100, 15100, 60000]) {
+    t.mock.timers.tick(delay);
+    const { speed } = await snapshot({ force: true });
+    assert.equal(speed.context.usedTokens, 72000);
+    assert.equal(speed.context.estimated, false);
+  }
+  assert.deepEqual(calls.stream, [id, id, id]);
+});
+
+test('a stale checkpoint frame can be followed by a real drop; explicit compaction still accepts a small drop', async t => {
+  const { steps, samples, snapshot, calls } = fixture(t);
+  steps.push(step('CHECKPOINT', '02'));
+  samples.push(usage(69000), usage(20000), usage(19000));
+  assert.equal((await snapshot()).speed.context.usedTokens, 70000);
+  t.mock.timers.tick(3100);
+  assert.equal((await snapshot()).speed.context.usedTokens, 20000);
+  steps.push(step('COMPACTION', '04'), step('CHECKPOINT', '05'));
+  assert.equal((await snapshot({ force: true })).speed.context.usedTokens, 19000);
+  assert.equal(calls.stream.length, 3);
 });
 
 test('a post-compaction probe is shared across concurrent snapshots and stops after three attempts', async t => {
