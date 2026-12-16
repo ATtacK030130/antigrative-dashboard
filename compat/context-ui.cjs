@@ -7,10 +7,12 @@ module.exports = function createContextInspector({ root, language, setMarkup, on
   const W = 300, H = 128, padL = 6, padR = 26, padT = 10, padB = 12;
   const plotW = W - padL - padR, plotH = H - padT - padB;
 
-  const BACKDROP_CSS = '#context-inspector{position:fixed;inset:0;margin:auto}#context-inspector::backdrop{background:rgba(0,0,0,.48);pointer-events:auto}';
+  // --ctx-inset confines the modal to the visible host pane (see layout()).
+  const BACKDROP_CSS = '#context-inspector{position:fixed;inset:var(--ctx-inset,0);margin:auto}#context-inspector[data-ctx-layout=sheet]{margin:auto 0 0;border-bottom-width:0;border-radius:14px 14px 0 0}#context-inspector::backdrop{background:rgba(0,0,0,.48);pointer-events:auto}';
+  const SHEET_BELOW = 480;
   const MODAL_CSS = `
     :host{
-      display:flex;flex-direction:column;max-height:min(580px,calc(100dvh - 48px));
+      display:flex;flex-direction:column;max-height:var(--ctx-max-h,min(580px,calc(100dvh - 48px)));
       color:var(--pulse-foreground);
       font:12px/1.5 var(--pulse-font,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);
       font-variant-numeric:tabular-nums;
@@ -33,7 +35,7 @@ module.exports = function createContextInspector({ root, language, setMarkup, on
     button:active{transform:scale(.97)}
     button:focus-visible{outline:2px solid var(--pulse-accent);outline-offset:2px}
     button[disabled]{opacity:.45;cursor:default}
-    .page{display:flex;flex-direction:column;min-height:0;max-height:inherit;background:var(--pulse-background)}
+    .page{container:ctx-page/inline-size;display:flex;flex-direction:column;min-height:0;max-height:inherit;background:var(--pulse-background)}
     .head{flex:none;padding:16px 20px 12px;border-bottom:1px solid var(--pulse-separator)}
     .head-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
     .head-title{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1 1 auto}
@@ -122,7 +124,7 @@ module.exports = function createContextInspector({ root, language, setMarkup, on
     .comp-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 8px;border-radius:6px;background:color-mix(in srgb,var(--pulse-warning) 10%,transparent);font-size:11px}
     .comp-step{color:var(--pulse-warning);font-weight:550;white-space:nowrap}
     .comp-delta{color:var(--pulse-foreground);white-space:nowrap}
-    @media(max-width:600px){.body{grid-template-columns:minmax(0,1fr);gap:16px}}
+    @container ctx-page (max-width:600px){.body{grid-template-columns:minmax(0,1fr);gap:16px}}
     @media(prefers-reduced-motion:reduce){button,.drill-chev,.icon-btn[aria-busy=true] svg{transition:none;animation:none}button:active{transform:none}}
   `;
 
@@ -194,7 +196,7 @@ module.exports = function createContextInspector({ root, language, setMarkup, on
     dialog.id = 'context-inspector';
     dialog.setAttribute('popover', 'manual');
     dialog.setAttribute('aria-modal', 'true');
-    dialog.style.cssText = 'width:min(680px,calc(100vw - 36px));max-width:none;max-height:min(580px,calc(100dvh - 48px));box-sizing:border-box;overflow:hidden;visibility:visible;pointer-events:auto;padding:0;border:1px solid var(--pulse-border);border-radius:14px;background:var(--pulse-background);color:var(--pulse-foreground);box-shadow:0 16px 56px var(--pulse-shadow);';
+    dialog.style.cssText = 'width:var(--ctx-width,min(680px,calc(100vw - 36px)));max-width:none;max-height:var(--ctx-max-h,min(580px,calc(100dvh - 48px)));box-sizing:border-box;overflow:hidden;visibility:visible;pointer-events:auto;padding:0;border:1px solid var(--pulse-border);border-radius:14px;background:var(--pulse-background);color:var(--pulse-foreground);box-shadow:0 16px 56px var(--pulse-shadow);';
 
     const shell = document.createElement('div');
     shell.style.cssText = 'display:flex;flex-direction:column;max-height:inherit;height:100%;';
@@ -1027,14 +1029,66 @@ module.exports = function createContextInspector({ root, language, setMarkup, on
       $('ctx-refresh').setAttribute('aria-busy', String(busy));
     }
 
+    // Antigravity Desktop draws its browser side panel as a native view over a
+    // "hole" in the aux pane of [data-testid=aux-pane-split]. Top-layer DOM can't
+    // paint above it, so the modal must stay inside the split child that holds
+    // the strip. Other hosts (panel sidecar, IDE webview) keep the viewport.
+    let areaElement = null, areaObserver = null, layoutFrame = 0;
+    function visibleArea() {
+      const vw = innerWidth, vh = innerHeight;
+      const host = root.host;
+      const split = host?.isConnected ? host.closest('[data-testid="aux-pane-split"]') : null;
+      const pane = split ? [...split.children].find(child => child.contains(host)) : null;
+      if (pane) {
+        const r = pane.getBoundingClientRect();
+        const area = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(vw, r.right), bottom: Math.min(vh, r.bottom), element: pane };
+        if (area.right - area.left >= 160 && area.bottom - area.top >= 160) return area;
+      }
+      return { left: 0, top: 0, right: vw, bottom: vh, element: null };
+    }
+    function layout() {
+      const area = visibleArea();
+      const width = area.right - area.left, height = area.bottom - area.top;
+      const sheet = Boolean(area.element) && width < SHEET_BELOW;
+      dialog.dataset.ctxLayout = sheet ? 'sheet' : 'modal';
+      dialog.style.setProperty('--ctx-inset', `${area.top}px ${innerWidth - area.right}px ${innerHeight - area.bottom}px ${area.left}px`);
+      dialog.style.setProperty('--ctx-width', `${Math.max(0, sheet ? width : Math.min(680, width - 36))}px`);
+      dialog.style.setProperty('--ctx-max-h', `${Math.max(0, Math.min(580, sheet ? Math.round(height * 0.85) : height - 48))}px`);
+      if (area.element !== areaElement) {
+        areaObserver?.disconnect();
+        areaElement = area.element;
+        if (areaElement && typeof ResizeObserver === 'function') {
+          areaObserver ??= new ResizeObserver(scheduleLayout);
+          areaObserver.observe(areaElement);
+        }
+      }
+    }
+    function scheduleLayout() {
+      if (layoutFrame) return;
+      layoutFrame = requestAnimationFrame(() => {
+        layoutFrame = 0;
+        if (session === api && dialog.matches(':popover-open')) layout();
+      });
+    }
+    function stopTracking() {
+      removeEventListener('resize', scheduleLayout);
+      areaObserver?.disconnect();
+      areaElement = null;
+      if (layoutFrame) cancelAnimationFrame(layoutFrame);
+      layoutFrame = 0;
+    }
+
     function present() {
       if (dialog.matches(':popover-open')) return;
+      layout();
+      addEventListener('resize', scheduleLayout);
       dialog.removeAttribute('open');
       dialog.showPopover();
       dialog.setAttribute('open', '');
       $('ctx-close').focus({ preventScroll: true });
     }
     function conceal() {
+      stopTracking();
       if (dialog.matches(':popover-open')) dialog.hidePopover();
       dialog.removeAttribute('open');
     }

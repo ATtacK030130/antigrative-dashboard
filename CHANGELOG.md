@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.30 — 2026-12-16
+
+- Keep the context composition inspector (`compat/context-ui.cjs`) visible when the Desktop browser side panel is open. The panel is a native view drawn over the aux pane of `[data-testid=aux-pane-split]`, so the inspector now centers and sizes itself within the split child that holds the status bar instead of the whole window, and re-lays out via `ResizeObserver` while the panel opens, closes or is resized. Hosts without that split (panel sidecar, IDE webview) keep the viewport-centered modal.
+- Switch the inspector's two-column breakpoint from a viewport `@media` query to a `@container` query, so the columns stack whenever the inspector itself is narrower than 600px.
+- Show the inspector as a bottom sheet spanning the conversation pane when that pane is narrower than 480px.
+- Add `tools/check-context-inspector-layout.mjs` (part of `npm run test:ui`) covering side-panel re-centering, container-query stacking, the bottom sheet and the viewport fallback.
+
 ## 0.9.29 — 2026-12-15
 
 - Resolve `/btw` statistics in deeply nested Desktop side panes by allowing up to 128 React Fiber levels. Pane ownership, conflicting IDs and main conversation isolation checks still apply (#39).
