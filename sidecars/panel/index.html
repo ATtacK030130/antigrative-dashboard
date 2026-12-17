@@ -66,6 +66,10 @@
           <div class="speed-meta-row"><span id="speed-times">—</span><span id="token-detail">—</span></div>
           <div class="speed-meta-row"><span id="model-time" hidden>—</span><span id="tool-time" hidden>—</span><span id="speed-basis-tag"></span><span id="request-count">— samples</span></div>
         </div>
+        <section class="panel-extra-chart" id="speed-trend-section" aria-labelledby="speed-trend-title">
+          <div class="extra-chart-head"><span id="speed-trend-title" data-i18n="panelSpeedTrend">Recent request speed</span><span class="extra-chart-meta" id="speed-trend-meta"></span></div>
+          <div class="extra-chart-body" id="speed-trend-body"><div class="extra-chart-empty" id="speed-trend-empty" data-i18n="panelSpeedTrendWaiting">Waiting for more requests…</div><svg class="extra-chart-svg" id="panel-speed-chart" role="img" hidden></svg></div>
+        </section>
       </article>
       <article class="detail-card" id="cache-card" role="tabpanel" tabindex="0" aria-labelledby="cache-tab" hidden>
         <div class="hero-row cache-hero">
@@ -76,6 +80,11 @@
         </div>
         <div class="cache-meter" aria-hidden="true"><i id="cache-seg-read"></i><i id="cache-seg-miss"></i><i id="cache-seg-out"></i></div>
         <dl class="stats-grid cache-stats"><div id="cache-read-cell"><dt data-i18n="cacheRead">Cache read</dt><dd><strong id="cache-read">—</strong><span class="stat-unit" id="cache-read-unit" hidden> toks</span></dd></div><div id="cache-miss-cell"><dt data-i18n="cacheMiss">Uncached input</dt><dd><strong id="cache-miss">—</strong><span class="stat-unit" id="cache-miss-unit" hidden> toks</span></dd></div><div id="cache-output-cell"><dt data-i18n="cacheOutput">Output</dt><dd><strong id="cache-output">—</strong><span class="stat-unit" id="cache-output-unit" hidden> toks</span></dd></div><div class="span-row" id="cache-write-row" hidden><dt data-i18n="cacheWrite">Cache write</dt><dd id="cache-write">—</dd></div><div class="span-row" id="task-own-row" hidden><dt data-i18n="taskOwn">Current agent</dt><dd id="task-own">—</dd></div><div class="span-row" id="task-subagents-row" hidden><dt id="task-subagents-label"></dt><dd id="task-subagents">—</dd></div></dl><p class="card-footnote" id="cache-note" hidden></p>
+        <div id="usage-entry" hidden><div class="usage-summary"><div><div class="usage-label" id="usage-today-label" data-i18n="usageToday">Today</div><div class="usage-val"><strong id="usage-today">—</strong><span class="usage-unit" id="usage-today-unit">toks</span></div></div><div><div class="usage-label" id="usage-month-label" data-i18n="usageMonth">This month</div><div class="usage-val"><strong id="usage-month">—</strong><span class="usage-unit" id="usage-month-unit">toks</span></div></div></div><button type="button" id="open-usage"><span id="usage-open-label" data-i18n="usageOpen">View token usage</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button></div>
+        <section class="panel-extra-chart" id="usage-14d-section" aria-labelledby="usage-14d-title" hidden>
+          <div class="extra-chart-head"><span id="usage-14d-title" data-i18n="panelUsage14d">Last 14 days</span><span class="extra-chart-meta"><span class="extra-legend"><span><i class="extra-sw fresh"></i><span data-i18n="panelUsageNew">New</span></span><span><i class="extra-sw cache"></i><span data-i18n="cacheRead">Cache read</span></span></span><span id="usage-14d-total">—</span></span></div>
+          <div class="extra-chart-body extra-chart-clickable" id="usage-14d-body" role="button" tabindex="0" data-i18n-aria="panelUsage14dHint" title="Click to open full usage dashboard"><svg class="extra-chart-svg" id="panel-usage-chart" role="img"></svg></div>
+        </section>
       </article>
       <article class="detail-card" id="context-card" role="tabpanel" tabindex="0" aria-labelledby="context-tab" hidden>
         <div class="card-heading"><span><svg class="icon"><use href="#gauge"/></svg><span data-i18n="context">Context window</span></span><span class="card-tag" id="context-model">—</span></div>

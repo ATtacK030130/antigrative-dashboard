@@ -1,8 +1,10 @@
 // Shared local usage views. Values and model labels are inserted as text.
-module.exports = function createUsageDashboard({root,language,setMarkup,pricing=window.__agPulsePricingFactory?.(),hostLabel='Antigravity',guideDismissed=false,onDismissGuide,onLanguage,onRefresh,onScope}) {
+module.exports = function createUsageDashboard({root,language,setMarkup,pricing=window.__agPulsePricingFactory?.(),hostLabel='Antigravity',guideDismissed=false,onDismissGuide,onLanguage,onRefresh,onScope,inset=40,maxHeight=840}) {
   if(!pricing)throw new Error('Pricing helper is required for usage dashboard');
+  const pad=Number.isFinite(inset)&&inset>=0?Math.round(inset):40;
+  const heightCss=Number.isFinite(maxHeight)&&maxHeight>0?`min(${Math.round(maxHeight)}px,calc(100dvh - ${pad}px))`:`calc(100dvh - ${pad}px)`;
   const dialog=document.createElement('dialog');dialog.id='usage-dashboard';dialog.setAttribute('popover','manual');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',language.language==='zh-TW'?'用量統計':language.language==='zh-CN'?'用量统计':'Token usage');
-  dialog.style.cssText='width:min(1040px,calc(100vw - 40px));max-width:none;height:min(840px,calc(100dvh - 40px));max-height:none;box-sizing:border-box;overflow:hidden;visibility:visible;pointer-events:auto;padding:0;border:1px solid var(--pulse-border);border-radius:14px;background:var(--pulse-background);color:var(--pulse-foreground);box-shadow:0 16px 60px var(--pulse-shadow);';
+  dialog.style.cssText=`width:min(1040px,calc(100vw - ${pad}px));max-width:none;height:${heightCss};max-height:none;box-sizing:border-box;overflow:hidden;visibility:visible;pointer-events:auto;padding:0;border:1px solid var(--pulse-border);border-radius:14px;background:var(--pulse-background);color:var(--pulse-foreground);color-scheme:var(--pulse-scheme);box-shadow:0 16px 60px var(--pulse-shadow);`;
   const shell=document.createElement('div'),view=shell.attachShadow({mode:'open'});shell.style.height='100%';dialog.append(shell);root.append(dialog);
   const backdrop=document.createElement('style');backdrop.textContent='#usage-dashboard{position:fixed;inset:0;margin:auto}#usage-dashboard::backdrop{background:rgba(0,0,0,.48);pointer-events:auto}';root.append(backdrop);
   const css=document.createElement('style');css.textContent=`
@@ -195,7 +197,8 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   }
   const modelName=key=>modelDisplay.get(key)||parseModelTier(key).name;
   const fullModelName=key=>modelFull.get(key)||parseModelTier(key).fullName;
-  const themeSignature=()=>{const s=getComputedStyle(root.host||dialog);return [s.getPropertyValue('--pulse-accent'),s.getPropertyValue('--pulse-background'),s.getPropertyValue('--pulse-font'),root.host?.dataset.pulseTheme].join('|');};
+  const themeTarget=root.host||document.documentElement;
+  const themeSignature=()=>{const s=getComputedStyle(root.host||dialog);return [s.getPropertyValue('--pulse-accent'),s.getPropertyValue('--pulse-background'),s.getPropertyValue('--pulse-font'),themeTarget?.dataset?.pulseTheme].join('|');};
   const totals=(from,to,filter=false)=>{
     const models={};let cost=0,priced=false,unpriced=false;
     for(const day of value?.days||[])if(day.date>=from&&day.date<=to)for(const [rawModel,r]of Object.entries(day.models)){
@@ -720,7 +723,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   // CSS surfaces update immediately; JS model colors must follow in the same
   // theme change, rather than waiting for the next metrics poll.
   const themeObserver=new MutationObserver(()=>{if(!disposed&&value&&dialog.open){const key=contentKey(value);if(key!==lastKey){lastKey=key;render({preserveHover:true});}}});
-  if(root.host)themeObserver.observe(root.host,{attributes:true,attributeFilter:['data-pulse-theme','data-pulse-theme-rev','style']});
+  if(themeTarget)themeObserver.observe(themeTarget,{attributes:true,attributeFilter:['data-pulse-theme','data-pulse-theme-rev','style']});
   return {
     open(data,trigger){
       if(!data||disposed)return;

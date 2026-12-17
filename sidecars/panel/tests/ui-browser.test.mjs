@@ -105,7 +105,7 @@ test('font sync, scope switching and quota window reference render end-to-end in
   const id = '11111111-1111-1111-1111-111111111111';
   let prefs = { language: 'zh-CN', languageGuideDismissed: true, usageGuideDismissed: true, usageScope: 'local', revision: 1 };
   let panelTheme = { fontFamily: "'Fira Code'", mode: 'dark', dark: { background: '#1e1e1e' } };
-  let signedIn = true, activeAccount = 'acct-hash-1', servedAccount2 = 0, slowFullPoll = false, stressModels = false, billionSpeed = false, usageOnlyCalls = 0, integrationState = null;
+  let signedIn = true, activeAccount = 'acct-hash-1', servedAccount2 = 0, slowFullPoll = false, stressModels = false, billionSpeed = false, usageOnlyCalls = 0, integrationState = null, panelRecentTps = null;
   const reset5h = new Date(Date.now() + 3 * 3600000).toISOString();
   const resetWk = new Date(Date.now() + 5 * 86400000).toISOString();
   const stressModelList = [
@@ -196,6 +196,7 @@ test('font sync, scope switching and quota window reference render end-to-end in
     ...(integrationState ? { integration: integrationState } : {}),
     speed: {
       ...trajectoryMetrics({ trajectory: { cascadeId: id, steps: [{ type: 'USER_INPUT' }], generatorMetadata: [{ chatModel: { modelDisplayName: 'Gemini 4 Hydrogen (XHigh)', chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 100000, maxContextTokens: 512000 } }, usage: billionSpeed ? { messageId: 'm2', inputTokens: '80000000', cacheReadTokens: '1150000000', outputTokens: '4567890', responseOutputTokens: '4000000', apiProvider: 'API_PROVIDER_GOOGLE_GEMINI' } : { messageId: 'm1', inputTokens: '5384106', cacheReadTokens: '55937971', outputTokens: '473719', responseOutputTokens: '400000', apiProvider: 'API_PROVIDER_GOOGLE_GEMINI' }, streamingDuration: '2s' } }] } }),
+      ...(panelRecentTps ? { recentTps: panelRecentTps } : {}),
       transcriptStats: { version: 1, status: 'ready', complete: true, userTokens: 100, assistantTokens: 200, toolTokens: 50, systemTokens: 10, totalTokens: 360, matchedSteps: 1, compactionMarkers: 2, imageSteps: 0 },
     },
   });
@@ -237,7 +238,8 @@ test('font sync, scope switching and quota window reference render end-to-end in
     if (path === '/styles.css') { res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' }); res.end(stylesCss); return; }
     if (path === '/theme.css') { res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' }); res.end(themeLib.css(':root')); return; }
     if (path === '/format.mjs') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); res.end(formatMjs); return; }
-    if (path === '/preload.js') { res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' }); res.end(''); return; }
+    if (path === '/preload.js') { res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' }); res.end(reqUrl.searchParams.has('sdk') ? `window.sidecar={conversationId:${JSON.stringify(id)},fetch:(p,init)=>fetch(p,init)};` : ''); return; }
+    if (path === '/sidecar-panel') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(panelPageSource().replace('/preload.js', '/preload.js?sdk')); return; }
     if (path === '/api/metrics') {
       const isUsageOnly = reqUrl.searchParams.get('usageOnly') === '1';
       if (isUsageOnly) usageOnlyCalls++;
@@ -984,6 +986,99 @@ test('font sync, scope switching and quota window reference render end-to-end in
   integrationState = { state: 'mounted' };
   await evalJs(`() => document.getElementById('refresh-button').click()`);
   await waitUntil(`() => document.getElementById('integration-note').textContent === ''`, 'mounted clears integration-note');
+
+  // 3. Issue #43 + layout optimization: tall stretch, wide centering, elastic charts, and usage dashboard
+  panelRecentTps = [32.4, 41.2, 38.6, 46.8, 51.5];
+  prefs = { ...prefs, language: 'zh-CN', usageGuideDismissed: true, usageScope: 'local', revision: prefs.revision + 1 };
+  // Standalone 580px hides both elastic charts
+  const standaloneCharts = await evalJs(`() => ({
+    speedDisplay: getComputedStyle(document.getElementById('speed-trend-section')).display,
+    usageDisplay: getComputedStyle(document.getElementById('usage-14d-section')).display,
+  })`);
+  assert.equal(standaloneCharts.speedDisplay, 'none', 'standalone 580px must hide speed trend chart');
+  assert.equal(standaloneCharts.usageDisplay, 'none', 'standalone 580px must hide 14-day usage chart');
+
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 420, height: 1300, deviceScaleFactor: 1, mobile: false });
+  await navigateAndWait(`${baseUrl}/sidecar-panel`);
+  await waitUntil(`() => document.getElementById('strip-tps')?.textContent && document.getElementById('strip-tps').textContent !== '—' && !document.getElementById('usage-entry').hidden`, 'sidecar panel hydrated with usage entry');
+  const tallPanel = await evalJs(`() => {
+    const widget = document.querySelector('.widget').getBoundingClientRect();
+    const health = document.getElementById('health-note').getBoundingClientRect();
+    return { standalone: document.body.classList.contains('standalone'), widgetH: Math.round(widget.height), bottomGap: Math.round(widget.bottom - health.bottom) };
+  }`);
+  assert.equal(tallPanel.standalone, false, 'sidecar panel should not use standalone fixed height');
+  assert.ok(Math.abs(tallPanel.widgetH - 1280) <= 2, `sidecar .widget should stretch to viewport height minus 20px margin, got ${tallPanel.widgetH}`);
+  assert.ok(tallPanel.bottomGap >= 0 && tallPanel.bottomGap <= 2, `health-note should stay anchored at bottom of .widget, gap=${tallPanel.bottomGap}`);
+
+  await waitUntil(`() => {
+    const sec = document.getElementById('speed-trend-section'), svg = document.getElementById('panel-speed-chart'), r = svg?.getBoundingClientRect();
+    return getComputedStyle(sec).display !== 'none' && !svg.hasAttribute('hidden') && getComputedStyle(svg).display !== 'none' && r.width > 0 && r.height > 0 && Boolean(svg.querySelector('.panel-min-line,.panel-speed-line'));
+  }`, 'tall sidecar speed card renders visible speed trend chart');
+
+  // Wide viewport (1000px): .widget stays <= 960px and horizontally centered
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 1000, height: 1300, deviceScaleFactor: 1, mobile: false });
+  const widePanel = await evalJs(`() => {
+    const r = document.querySelector('.widget').getBoundingClientRect();
+    return { width: Math.round(r.width), left: r.left, rightGap: window.innerWidth - r.right };
+  }`);
+  assert.ok(widePanel.width <= 960, `wide .widget width must not exceed 960px, got ${widePanel.width}`);
+  assert.ok(Math.abs(widePanel.left - widePanel.rightGap) <= 1, `wide .widget must be centered, left=${widePanel.left} rightGap=${widePanel.rightGap}`);
+
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 320, height: 1300, deviceScaleFactor: 1, mobile: false });
+  const narrowTallH = await evalJs(`() => Math.round(document.querySelector('.widget').getBoundingClientRect().height)`);
+  assert.ok(Math.abs(narrowTallH - 1284) <= 2, `narrow sidecar .widget should stretch to viewport height minus 16px margin, got ${narrowTallH}`);
+
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 420, height: 1300, deviceScaleFactor: 1, mobile: false });
+  await evalJs(`() => document.getElementById('cache-tab').click()`);
+  await waitUntil(`() => {
+    const sec = document.getElementById('usage-14d-section'), svg = document.getElementById('panel-usage-chart'), r = svg?.getBoundingClientRect();
+    return getComputedStyle(sec).display !== 'none' && !svg.hasAttribute('hidden') && getComputedStyle(svg).display !== 'none' && r.width > 0 && r.height > 0 && svg.querySelectorAll('.usage-bar').length === 14;
+  }`, 'tall sidecar cache card renders visible 14-day bar chart');
+  const barCheck = await evalJs(`() => {
+    const bars = [...document.querySelectorAll('#panel-usage-chart .usage-bar')];
+    return { count: bars.length, todayCount: bars.filter(b => b.classList.contains('is-today')).length, lastIsToday: bars.at(-1)?.classList.contains('is-today') };
+  }`);
+  assert.deepEqual(barCheck, { count: 14, todayCount: 1, lastIsToday: true }, '14-day chart should have 14 bars with today highlighted');
+
+  // 580px frame height hides both elastic charts even in non-standalone sidecar
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 420, height: 580, deviceScaleFactor: 1, mobile: false });
+  const compactCharts = await evalJs(`() => ({
+    speedDisplay: getComputedStyle(document.getElementById('speed-trend-section')).display,
+    usageDisplay: getComputedStyle(document.getElementById('usage-14d-section')).display,
+  })`);
+  assert.equal(compactCharts.speedDisplay, 'none', '580px height must hide speed trend chart');
+  assert.equal(compactCharts.usageDisplay, 'none', '580px height must hide 14-day usage chart');
+
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 420, height: 1300, deviceScaleFactor: 1, mobile: false });
+  await evalJs(`() => document.getElementById('usage-14d-body').click()`);
+  await waitUntil(`() => {
+    const d = document.getElementById('usage-dashboard');
+    const sr = d?.firstElementChild?.shadowRoot;
+    return Boolean(d?.open && sr?.querySelector('#heat button') && sr?.querySelector('[data-heat="day"]') && sr?.querySelector('[data-heat="week"]'));
+  }`, 'clicking 14-day bar chart opens usage dashboard with daily/weekly activity heatmap');
+  const usageModalOpen = await evalJs(`() => {
+    const d = document.getElementById('usage-dashboard');
+    const sr = d.firstElementChild.shadowRoot;
+    const rect = d.getBoundingClientRect();
+    return { open: d.open, height: Math.round(rect.height), width: Math.round(rect.width), heatCells: sr.querySelectorAll('#heat button').length };
+  }`);
+  assert.equal(usageModalOpen.open, true);
+  assert.ok(usageModalOpen.height >= 1280, `usage dashboard should fill tall sidecar viewport, got ${usageModalOpen.height}`);
+  assert.ok(usageModalOpen.heatCells > 0, 'usage overview heatmap should render cells');
+
+  await evalJs(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('details-tab').click()`);
+  await waitUntil(`() => {
+    const sr = document.getElementById('usage-dashboard')?.firstElementChild?.shadowRoot;
+    const ice = sr?.querySelector('svg.iceberg'), punch = sr?.querySelector('svg.punch');
+    return Boolean(ice && punch && ice.getBoundingClientRect().height > 0 && punch.getBoundingClientRect().height > 0);
+  }`, 'sidecar usage details renders iceberg and punch card charts');
+  const usageOnlyBefore = usageOnlyCalls;
+  await evalJs(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('[data-usage-scope="account"]').click()`);
+  await waitUntil(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('[data-usage-scope="account"]')?.getAttribute('aria-pressed') === 'true'`, 'sidecar usage scope switched to account');
+  assert.ok(usageOnlyCalls > usageOnlyBefore, 'sidecar usage scope switch should request usageOnly=1');
+  await evalJs(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('close').click()`);
+  await waitUntil(`() => !document.getElementById('usage-dashboard').open`, 'sidecar usage dashboard closes');
+  await cdp.command('Emulation.clearDeviceMetricsOverride');
   } finally {
     try { cdp?.close(); } catch {}
     killBrowser(child);

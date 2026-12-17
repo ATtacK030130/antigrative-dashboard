@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.31 — 2026-12-17
+
+- Stretch the Desktop side panel (`sidecars/panel/styles.css`) vertically to fill the aux pane viewport (while keeping the fixed `580px` height in standalone previews) and center it up to `960px` wide in wider panes (#43).
+- Bundle and wire the shared token usage dashboard (`compat/usage-ui.cjs` + `compat/pricing.cjs`) into the side panel Cache card (`#usage-entry` → **View token usage**), so daily/weekly activity heatmaps, iceberg charts, and punch cards open directly from the side panel with full scope switching, theme sync, and `usageSync` forwarding (#43).
+- Add responsive elastic charts (`@container ag-card (min-height: 400px)`) to fill tall side-panel whitespace without changing `580px` / compact layouts: a recent-request speed trend chart on the Speed card and a 14-day stacked token bar chart on the Cache card (clicking opens the full usage dashboard).
+- Fix `SVGElement` `hidden` attribute toggling in `sidecars/panel/app.js` using `toggleAttribute('hidden', …)` so rendered SVG charts unhide reliably, and expand `sidecars/panel/tests/panel-source.test.mjs`, `sidecars/panel/tests/ui-browser.test.mjs`, and `tools/check-panel-ui.mjs` to verify asset cache-busting, vertical stretch, wide centering, usage dashboard views, and chart visibility.
+
 ## 0.9.30 — 2026-12-16
 
 - Keep the context composition inspector (`compat/context-ui.cjs`) visible when the Desktop browser side panel is open. The panel is a native view drawn over the aux pane of `[data-testid=aux-pane-split]`, so the inspector now centers and sizes itself within the split child that holds the status bar instead of the whole window, and re-lays out via `ResizeObserver` while the panel opens, closes or is resized. Hosts without that split (panel sidecar, IDE webview) keep the viewport-centered modal.

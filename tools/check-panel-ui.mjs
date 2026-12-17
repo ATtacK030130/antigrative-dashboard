@@ -15,16 +15,17 @@ const releaseVersion=JSON.parse(await readFile(join(repo,'plugin.json'),'utf8'))
 const html=panelPageSource();
 const code=panelAppSource(),requests=[],errors=[],results=[];
 const id='11111111-1111-1111-1111-111111111111';
-let prefs={language:'en',revision:1},metricsCalls=0,failMetrics=false,rate=38.7,collectionFixture=null;
+let prefs={language:'en',usageGuideDismissed:true,usageScope:'account',revision:1},metricsCalls=0,failMetrics=false,rate=38.7,collectionFixture=null;
+const usageSample=scope=>({accountKey:scope==='local'?'all-local':'fixture-acct',activeAccountKey:'fixture-acct',scope:scope==='local'?'local':'account',accountAvailable:true,accountsCount:1,timeZone:'Asia/Shanghai',today:'2026-11-16',models:['Gemini 3.8 Flash'],days:[{date:'2026-11-15',models:{'Gemini 3.8 Flash':{uncached:120000,cacheRead:480000,cacheWrite:0,output:30000,total:630000,requests:8}}},{date:'2026-11-16',models:{'Gemini 3.8 Flash':{uncached:200000,cacheRead:760000,cacheWrite:0,output:40000,total:1000000,requests:12}}}],todayTokens:1000000,weekTokens:1630000,monthTokens:1630000,totalTokens:1630000,requests:20,firstDate:'2026-11-15',syncing:false,unknownRequests:0,partialRequests:0,unreadableFiles:0,quotaWindows:{}});
 const transcriptSample={version:1,status:'ready',complete:true,userTokens:100,assistantTokens:200,toolTokens:50,systemTokens:10,totalTokens:360,matchedSteps:4,compactionMarkers:1,imageSteps:0};
-const sample=()=>({connection:'live',serverTime:new Date().toISOString(),quotaUpdatedAt:new Date().toISOString(),preferences:prefs,groups:[{id:'gemini',name:'Gemini',windows:{'5h':{available:true,remaining:.8,resetAt:new Date(Date.now()+3600000).toISOString()},weekly:{available:true,remaining:.75,resetAt:new Date(Date.now()+86400000).toISOString()}}}],speed:{transcriptStats:transcriptSample,...trajectoryMetrics({trajectory:{cascadeId:id,steps:[{type:'USER_INPUT'}],generatorMetadata:Array.from({length:23},(_,i)=>({chatModel:{modelDisplayName:'Gemini 3.8 Flash',streamingDuration:(100/rate)+'s',timeToFirstToken:'1.2s',usage:{messageId:'fixture-'+i,inputTokens:5000,cacheReadTokens:15000,outputTokens:100,responseOutputTokens:100,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:26000,maxContextTokens:100000}}}}))}})}});
+const sample=scope=>({connection:'live',serverTime:new Date().toISOString(),quotaUpdatedAt:new Date().toISOString(),preferences:prefs,usage:usageSample(scope||prefs.usageScope),groups:[{id:'gemini',name:'Gemini',windows:{'5h':{available:true,remaining:.8,resetAt:new Date(Date.now()+3600000).toISOString()},weekly:{available:true,remaining:.75,resetAt:new Date(Date.now()+86400000).toISOString()}}}],speed:{transcriptStats:transcriptSample,...trajectoryMetrics({trajectory:{cascadeId:id,steps:[{type:'USER_INPUT'}],generatorMetadata:Array.from({length:23},(_,i)=>({chatModel:{modelDisplayName:'Gemini 3.8 Flash',streamingDuration:(100/rate)+'s',timeToFirstToken:'1.2s',usage:{messageId:'fixture-'+i,inputTokens:5000,cacheReadTokens:15000,outputTokens:100,responseOutputTokens:100,cacheWriteTokens:0,apiProvider:'API_PROVIDER_GOOGLE_GEMINI'},chatStartMetadata:{contextWindowMetadata:{estimatedTokensUsed:26000,maxContextTokens:100000}}}}))}})}});
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost'),path=url.pathname;requests.push(path);
  if(path==='/api/metrics'||path==='/api/preferences'){
   res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');
   if(req.method==='OPTIONS'){res.end();return;}
   res.setHeader('Content-Type','application/json');
-  if(path==='/api/metrics'){metricsCalls++;res.statusCode=failMetrics?503:200;const snapshot=sample();if(collectionFixture){snapshot.collection=collectionFixture;if(collectionFixture.freshness==='unavailable')snapshot.speed=null;}res.end(JSON.stringify(failMetrics?{error:'Fixture unavailable'}:snapshot));return;}
+  if(path==='/api/metrics'){metricsCalls++;res.statusCode=failMetrics?503:200;const snapshot=sample(url.searchParams.get('usageScope'));if(collectionFixture){snapshot.collection=collectionFixture;if(collectionFixture.freshness==='unavailable')snapshot.speed=null;}res.end(JSON.stringify(failMetrics?{error:'Fixture unavailable'}:snapshot));return;}
   if(req.method==='POST'){let text='';for await(const chunk of req)text+=chunk;prefs={...prefs,...JSON.parse(text),revision:prefs.revision+1};}
   res.end(JSON.stringify(prefs));return;
  }
@@ -34,7 +35,8 @@ const server=createServer(async(req,res)=>{
  if(path==='/preload.js'){res.setHeader('Content-Type','application/javascript');res.end(url.searchParams.has('sdk')?`window.sidecar={conversationId:${JSON.stringify(id)},fetch:(p,init)=>fetch(${JSON.stringify(base)}+p,init)};document.addEventListener('DOMContentLoaded',()=>document.body.style.background='#fafafa');`:'');return;}
  if(path==='/frame'){
   const inner=html.replace('<head>',`<head><base href="${base}/">`).replace('/preload.js','/preload.js?sdk');
-  res.setHeader('Content-Type','text/html');res.end(`<iframe title="Dashboard sidecar" style="width:400px;height:640px;border:0" sandbox="allow-scripts" srcdoc="${inner.replaceAll('&','&amp;').replaceAll('"','&quot;')}"></iframe>`);return;
+  const h=Number(url.searchParams.get('h'))||640,w=Number(url.searchParams.get('w'))||400;
+  res.setHeader('Content-Type','text/html');res.end(`<iframe title="Dashboard sidecar" style="width:${w}px;height:${h}px;border:0" sandbox="allow-scripts" srcdoc="${inner.replaceAll('&','&amp;').replaceAll('"','&quot;')}"></iframe>`);return;
  }
  if(path==='/'){
   let content=url.searchParams.has('sync')?html.replace('<script defer src=','<script src='):html;
@@ -50,7 +52,7 @@ const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(proces
 const browser=await chromium.launch(process.platform==='win32'&&!process.env.CI?{channel:'msedge',headless:true}:{headless:true});
 try{
  for(const mode of ['deferred','early-classic','opaque-iframe']){
-  prefs={language:'en',revision:1};rate=38.7;
+  prefs={language:'en',usageGuideDismissed:true,usageScope:'account',revision:1};rate=38.7;
   const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+(mode==='opaque-iframe'?'/frame':mode==='early-classic'?'/?sync':''));
   const view=mode==='opaque-iframe'?page.frameLocator('iframe'):page;
@@ -84,8 +86,22 @@ try{
   if(mode==='opaque-iframe'){
    assert.equal(await view.locator('html').evaluate(()=>self.origin),'null');
    assert.equal(await view.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor===getComputedStyle(document.querySelector('.widget')).backgroundColor),true,'SDK inline body background follows the dashboard theme');
+   assert.ok(Math.abs(initialFrame.height-620)<=2,`opaque-iframe .widget stretches to iframe height minus 20px, got ${initialFrame.height}`);
+  }else{
+   assert.ok(Math.abs(initialFrame.height-580)<=2,`standalone .widget stays 580px, got ${initialFrame.height}`);
   }
-  await view.locator('#language-toggle').click();await view.locator('[data-language-menu] [data-language="zh-CN"]').click();await view.locator('#language-toggle').filter({hasText:'中'}).waitFor();
+  await view.locator('#cache-tab').click();
+  assert.equal(await view.locator('#usage-entry').isVisible(),true,'Cache card shows usage entry when usage data is present');
+  await view.locator('#open-usage').click();
+  await view.locator('#usage-dashboard[open]').waitFor();
+  assert.equal(await view.locator('#usage-dashboard').evaluate(d=>Boolean(d.firstElementChild?.shadowRoot?.querySelector('#heat button'))),true,'Usage overview heatmap renders');
+  assert.equal(await view.locator('#usage-dashboard').evaluate(d=>Boolean(d.firstElementChild?.shadowRoot?.querySelector('[data-heat="day"]')&&d.firstElementChild?.shadowRoot?.querySelector('[data-heat="week"]'))),true,'Daily/weekly heatmap toggle renders');
+  await view.locator('#usage-dashboard').evaluate(d=>d.firstElementChild.shadowRoot.getElementById('details-tab').click());
+  await view.locator('#usage-dashboard').evaluate(d=>{const sr=d.firstElementChild.shadowRoot;if(!sr.querySelector('svg.iceberg')||!sr.querySelector('svg.punch'))throw Error('Missing iceberg or punch chart');});
+  await view.locator('#usage-dashboard').evaluate(d=>d.firstElementChild.shadowRoot.getElementById('close').click());
+  assert.equal(await view.locator('#usage-dashboard').evaluate(d=>d.open),false);
+  await view.locator('#context-tab').click();
+  await view.locator('#language-toggle').click();await view.locator('body > [data-language-menu] [data-language="zh-CN"]').click();await view.locator('#language-toggle').filter({hasText:'中'}).waitFor();
   assert.equal(await view.locator('#context-tokens').textContent(),'20K / 100K toks');
   assert.equal(await view.locator('#strip-context').textContent(),'20%');
   assert.deepEqual(await view.locator('.metric-label span').allTextContents(),['速度','缓存','上下文']);
@@ -95,8 +111,8 @@ try{
   assert.deepEqual(await view.locator('.metric-label span').allTextContents(),['速率','快取','上下文']);
   assert.deepEqual(await frame(),initialFrame);assert.equal(await view.locator('#context-tokens').textContent(),'20K / 100K toks');
   await view.locator('#language-toggle').click();await page.keyboard.press('Escape');
-  assert.equal(await view.locator('[data-language-menu]').evaluate(e=>e.matches(':popover-open')),false);
-  await view.locator('#language-toggle').click();await view.locator('[data-language-menu] [data-language="zh-CN"]').click();
+  assert.equal(await view.locator('body > [data-language-menu]').evaluate(e=>e.matches(':popover-open')),false);
+  await view.locator('#language-toggle').click();await view.locator('body > [data-language-menu] [data-language="zh-CN"]').click();
   await mkdir(join(repo,'.data/sidebar-design'),{recursive:true});
   for(const name of ['speed','cache','context']){await view.locator(`[data-card=${name}]`).click();await view.locator(`#${name}-card`).evaluate(e=>e.scrollTop=0);await page.waitForTimeout(180);await page.screenshot({path:join(repo,`.data/sidebar-design/${mode}-${name}-zh.png`)});}
   rate=51.2;await view.locator('#refresh-button').click();await view.locator('#strip-tps').filter({hasText:'51.2'}).waitFor();
@@ -111,7 +127,7 @@ try{
   results.push({mode,tokens:true,context:true,language:true,manualRefresh:true});await page.close();
  }
  for(const width of [280,360,440]){
-  const page=await browser.newPage({viewport:{width,height:800}});page.on('pageerror',e=>errors.push(e.message));prefs={language:'en',revision:1};
+  const page=await browser.newPage({viewport:{width,height:800}});page.on('pageerror',e=>errors.push(e.message));prefs={language:'en',usageGuideDismissed:true,usageScope:'account',revision:1};
   await page.goto(base);await page.locator('#strip-tps').filter({hasText:'51.2'}).waitFor();
   const size=()=>page.locator('.widget').evaluate(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height,overflow:e.scrollWidth>e.clientWidth}));const initial=await size();assert.equal(initial.overflow,false);
   const header=await page.locator('.widget-header').evaluate(element=>{
@@ -140,7 +156,28 @@ try{
   await page.waitForTimeout(180); // Capture the settled host-theme transition.
   await page.screenshot({path:join(repo,`.data/sidebar-design/width-${width}.png`)});await page.close();
  }
- const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));prefs={language:'en',revision:1};failMetrics=true;
+ // Tall & wide sidecar iframe (1000x1300): .widget stretches vertically, stays <=960px centered, and shows elastic charts.
+ {
+  const tall=await browser.newPage({viewport:{width:1040,height:1340}});tall.on('pageerror',e=>errors.push(e.message));
+  await tall.goto(base+'/frame?w=1000&h=1300');
+  const tv=tall.frameLocator('iframe');await tv.locator('#strip-tps').filter({hasText:'51.2'}).waitFor();
+  const box=await tv.locator('.widget').evaluate(e=>{const r=e.getBoundingClientRect();return {height:Math.round(r.height),width:Math.round(r.width),left:r.left,rightGap:window.innerWidth-r.right};});
+  assert.ok(Math.abs(box.height-1280)<=2,`Tall sidecar .widget should stretch to 1280px in 1300px iframe, got ${box.height}`);
+  assert.ok(box.width<=960,`Wide sidecar .widget width should be <= 960px, got ${box.width}`);
+  assert.ok(Math.abs(box.left-box.rightGap)<=1,`Wide sidecar .widget should be centered, left=${box.left} rightGap=${box.rightGap}`);
+  await tv.locator('#panel-speed-chart').waitFor();
+  await tv.locator('#panel-speed-chart .panel-min-line').waitFor({state:'attached'});
+  assert.ok((await tv.locator('#panel-speed-chart .panel-min-line').getAttribute('d'))?.startsWith('M'),'Speed trend line renders');
+  assert.equal(await tv.locator('#speed-trend-section').isVisible(),true,'Tall sidecar shows speed trend chart');
+  await tv.locator('#cache-tab').click();
+  await tv.locator('#panel-usage-chart').waitFor();
+  await tv.locator('#panel-usage-chart .usage-bar').first().waitFor({state:'attached'});
+  assert.equal(await tv.locator('#usage-14d-section').isVisible(),true,'Tall sidecar shows 14-day usage bar chart');
+  assert.equal(await tv.locator('#panel-usage-chart .usage-bar').count(),14,'14-day chart renders 14 bars');
+  assert.equal(await tv.locator('#panel-usage-chart .usage-bar.is-today').count(),1,'Today bar is highlighted');
+  await tall.close();
+ }
+ const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));prefs={language:'en',usageGuideDismissed:true,usageScope:'account',revision:1};failMetrics=true;
  await page.goto(base);await page.waitForFunction(()=>document.getElementById('health-note').textContent.length>0);
  failMetrics=false;rate=61.3;await page.locator('#strip-tps').filter({hasText:'61.3'}).waitFor();
  // A duplicate script must not start another poll/listener tree.

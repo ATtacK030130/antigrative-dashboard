@@ -5,9 +5,14 @@ function initPanel(){
 if(!document.querySelector('.widget')||window.__agPulsePanelInstalled)return;
 window.__agPulsePanelInstalled=true;
 const theme=createTheme();
-let themeController=theme.attach(document.documentElement);
+let usageGuideDismissed=false,scopeRequestEpoch=0,usageDashboard=null,lastTrailSamples=[],lastSessionAvg=null;
+const onThemeChange=()=>{
+  if(snapshot?.usage&&usageDashboard?.isOpen)usageDashboard.update(snapshot.usage);
+  if(snapshot){renderPanelSpeedChart(lastTrailSamples,lastSessionAvg);renderPanelUsageChart(snapshot.usage);}
+};
+let themeController=theme.attach(document.documentElement,{onChange:onThemeChange});
 window.addEventListener('pagehide',()=>themeController.dispose());
-window.addEventListener('pageshow',event=>{if(event.persisted)themeController=theme.attach(document.documentElement);});
+window.addEventListener('pageshow',event=>{if(event.persisted)themeController=theme.attach(document.documentElement,{onChange:onThemeChange});});
 const localGet=key=>{try{return localStorage.getItem(key);}catch{return null;}};
 const localSet=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
 const language=createI18n(localGet('ag-pulse-language'));
@@ -15,7 +20,7 @@ const t=language.t;
 
 const $ = id => document.getElementById(id);
 const text=(id,value)=>{const element=$(id);if(element.textContent!==String(value))element.textContent=String(value);};
-const hidden=(id,value)=>{const element=$(id);if(element.hidden!==value)element.hidden=value;};
+const hidden=(id,value)=>{const element=$(id),next=Boolean(value);if(element.hasAttribute('hidden')!==next)element.toggleAttribute('hidden',next);};
 const compact=n=>{if(typeof n!=='number'||!Number.isFinite(n))return '—';for(const [base,suffix,nextBase,nextSuffix]of [[1e12,'T',0,''],[1e9,'B',1e12,'T'],[1e6,'M',1e9,'B'],[1e3,'K',1e6,'M']])if(n>=base){const scaled=n/base,rounded=Number(scaled.toFixed(1));return nextBase&&rounded*base>=nextBase?`1${nextSuffix}`:`${rounded}${suffix}`;}return String(n);};
 const tokUnit=n=>n===1?'tok':'toks';
 const compactDetail=n=>{if(typeof n!=='number'||!Number.isFinite(n))return '—';for(const [base,suffix,nextBase,nextSuffix]of [[1e12,'T',0,''],[1e9,'B',1e12,'T'],[1e6,'M',1e9,'B'],[1e3,'K',1e6,'M']])if(n>=base){const scaled=n/base,rounded=Number(scaled.toFixed(scaled<10?2:1));return nextBase&&rounded*base>=nextBase?`1${nextSuffix}`:`${rounded}${suffix}`;}return String(n);};
@@ -58,14 +63,55 @@ const preferenceRequest=async(input)=>{
   const response=await transport('/api/preferences',input?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}:{cache:'no-store'});
   if(!response.ok)throw new Error('Preferences unavailable');return response.json();
 };
-const connectPreferences=()=>language.connectPreferences({read:()=>preferenceRequest(),write:preferenceRequest,
+const syncPrefFlags=value=>{if(value?.usageGuideDismissed===true){usageGuideDismissed=true;usageDashboard?.syncGuideDismissed();}};
+const connectPreferences=()=>language.connectPreferences({read:async()=>{const value=await preferenceRequest();syncPrefFlags(value);usageScope.sync(value);return value;},write:async input=>{const value=await preferenceRequest(input);syncPrefFlags(value);usageScope.sync(value);return value;},
   cache:value=>localSet('ag-pulse-language',value),changed:()=>{localize();render();updateCountdowns();}});
 let languagePicker=null;
+const usageScope=language.connectUsageScope({initial:localGet('ag-pulse-usage-scope'),cache:value=>localSet('ag-pulse-usage-scope',value),write:preferenceRequest,changed:()=>{}});
 let preferences=connectPreferences();
 const speedStyle=language.connectSpeedStyle({initial:localGet('ag-pulse-speed-style'),cache:value=>localSet('ag-pulse-speed-style',value),write:preferenceRequest,
   changed:()=>{applySpeedStyle();localize();render();}});
 const cacheRateMode=language.connectCacheRateMode({initial:localGet('ag-pulse-cache-rate-mode'),cache:value=>localSet('ag-pulse-cache-rate-mode',value),write:preferenceRequest,
   changed:()=>{render();}});
+let htmlPolicy=null;
+if(window.trustedTypes?.createPolicy){try{htmlPolicy=window.trustedTypes.createPolicy('ag-pulse-panel',{createHTML:s=>s});}catch{}}
+const setMarkup=(target,markup)=>{try{target.innerHTML=htmlPolicy?htmlPolicy.createHTML(markup):markup;}catch{target.innerHTML=markup;}};
+const updateUsageEntry=data=>{
+  const available=Boolean(data);
+  hidden('usage-entry',!available);
+  hidden('usage-14d-section',!available);
+  text('usage-today',compact(data?.todayTokens));text('usage-today-unit',tokUnit(data?.todayTokens));
+  text('usage-month',compact(data?.monthTokens));text('usage-month-unit',tokUnit(data?.monthTokens));
+  renderPanelUsageChart(data);
+};
+if(typeof createUsageDashboard==='function'&&typeof createPricing==='function'){
+  usageDashboard=createUsageDashboard({
+    root:document.body,language,setMarkup,pricing:createPricing(),hostLabel:'Antigravity',
+    guideDismissed:usageGuideDismissed,inset:16,maxHeight:host?null:840,
+    onDismissGuide:async()=>{
+      const saved=await preferenceRequest({usageGuideDismissed:true});
+      if(saved?.usageGuideDismissed!==true)throw Error('Usage guide could not be saved');
+      syncPrefFlags(saved);
+    },
+    onLanguage:next=>preferences.choose(next),
+    onRefresh:()=>refreshManually(true),
+    onScope:async next=>{
+      const ticket=++scopeRequestEpoch,save=usageScope.choose(next);
+      try{
+        const params=new URLSearchParams({usageOnly:'1',usageScope:next});
+        const transport=host?.fetch?host.fetch.bind(host):fetch;
+        const response=await transport(`/api/metrics?${params}`,{cache:'no-store'});
+        if(!response.ok)throw new Error(t('panelUnavailable'));
+        const result=await response.json();
+        if(ticket===scopeRequestEpoch&&result?.usage){
+          if(snapshot)snapshot={...snapshot,usage:result.usage};
+          updateUsageEntry(result.usage);
+          usageDashboard?.update(result.usage);
+        }
+      }finally{await save;}
+    },
+  });
+}
 function applySpeedStyle(){
   document.documentElement.dataset.speedStyle=speedStyle.style;
   $('speed-hero-icon')?.setAttribute('href',speedStyle.style==='cat'?'#gauge':'#pulse');
@@ -77,6 +123,8 @@ function showCard(name,animate=false) {
   cardMotion?.cancel();cardMotion=null;
   for (const chip of chips){const selected=chip.dataset.card===name;chip.setAttribute('aria-selected',String(selected));chip.tabIndex=selected?0:-1;}
   for (const nameKey of ['speed','cache','context']) $(`${nameKey}-card`).hidden = name !== nameKey;
+  if(name==='speed'&&snapshot)renderPanelSpeedChart(lastTrailSamples,lastSessionAvg);
+  if(name==='cache'&&snapshot)renderPanelUsageChart(snapshot.usage);
   if(changed&&animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches)cardMotion=$(`${name}-card`).animate([{opacity:.6,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],{duration:160,easing:'cubic-bezier(.23,1,.32,1)'});
 }
 for (const chip of chips) {
@@ -205,6 +253,132 @@ function renderPanelTrail(samples) {
     el('line', { class: 'panel-speed-base', x1: 0, x2: W, y1: H - 0.5, y2: H - 0.5 }),
     ...(line ? [el('path', { class: 'panel-speed-area', d: `${line}V${H}H${start}Z` }), el('path', { class: 'panel-speed-line', d: line })] : []),
   );
+}
+
+const chartThemeKey=()=>`${document.documentElement.dataset.pulseTheme||''}|${document.documentElement.style.getPropertyValue('--pulse-accent')}|${document.documentElement.style.getPropertyValue('--pulse-background')}`;
+const niceCeil=v=>{if(!(v>0))return 10;const exp=10**Math.floor(Math.log10(v)),f=v/exp;return (f<=1.2?1.2:f<=1.5?1.5:f<=2?2:f<=2.5?2.5:f<=3?3:f<=4?4:f<=5?5:f<=6?6:f<=8?8:10)*exp;};
+const isoShift=(iso,delta)=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(iso||'');return m?new Date(Date.UTC(+m[1],+m[2]-1,+m[3]+delta)).toISOString().slice(0,10):null;};
+const svgNode=(tag,attrs,textVal)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v]of Object.entries(attrs||{}))n.setAttribute(k,String(v));if(textVal!==undefined)n.textContent=String(textVal);return n;};
+
+function renderPanelSpeedChart(samples, sessionAvg) {
+  const body = $('speed-trend-body'), svg = $('panel-speed-chart'), empty = $('speed-trend-empty');
+  if (!body || !svg || !empty) return;
+  const list = Array.isArray(samples) ? samples.slice(-16) : [];
+  if (list.length < 2) {
+    empty.hidden = false; svg.toggleAttribute('hidden', true); text('speed-trend-meta', ''); svg.dataset.renderKey = ''; return;
+  }
+  empty.hidden = true; svg.toggleAttribute('hidden', false);
+  text('speed-trend-meta', t('panelSpeedTrendMeta', { n: list.length }));
+  const w = Math.round(body.clientWidth), h = Math.round(body.clientHeight);
+  if (w < 60 || h < 48) return;
+  const avg = typeof sessionAvg === 'number' && Number.isFinite(sessionAvg) && sessionAvg > 0 ? sessionAvg : null;
+  const key = [speedStyle.style, list.join(','), avg !== null ? rate(avg) : '', w, h, chartThemeKey(), language.language].join('|');
+  if (svg.dataset.renderKey === key) return;
+  svg.dataset.renderKey = key;
+  const L = 40, R = 10, T = 14, B = 18, pw = Math.max(20, w - L - R), ph = Math.max(20, h - T - B);
+  const rawMax = Math.max(...list, avg || 0), yMax = niceCeil(rawMax * 1.12);
+  const x = i => +(L + (i * pw) / (list.length - 1)).toFixed(1);
+  const y = v => +(T + ph * (1 - Math.max(0, Math.min(1, v / yMax)))).toFixed(1);
+  const fmtTick = val => val === 0 ? '0' : (yMax < 10 && val % 1 ? val.toFixed(1) : String(Math.round(val)));
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
+  svg.setAttribute('aria-label', `${t('panelSpeedTrend')} · ${t('panelSpeedTrendMeta', { n: list.length })}`);
+  const nodes = [svgNode('text', { class: 'extra-axis', x: L, y: T - 3 }, 'tok/s')];
+  for (const val of [0, yMax / 2, yMax]) {
+    const gy = y(val);
+    nodes.push(svgNode('line', { class: 'extra-grid', x1: L, x2: w - R, y1: gy, y2: gy }));
+    nodes.push(svgNode('text', { class: 'extra-axis', x: L - 5, y: +(gy + 3).toFixed(1), 'text-anchor': 'end' }, fmtTick(val)));
+  }
+  const baseY = +(T + ph).toFixed(1);
+  if (speedStyle.style === 'cat') {
+    let line = `M${x(0)} ${y(list[0])}`;
+    for (let i = 1; i < list.length; i++) line += `H${x(i)}V${y(list[i])}`;
+    nodes.push(svgNode('path', { class: 'panel-speed-area', d: `${line}V${baseY}H${x(0)}Z` }), svgNode('path', { class: 'panel-speed-line', d: line }));
+  } else {
+    let line = `M${x(0)} ${y(list[0])}`;
+    for (let i = 1; i < list.length; i++) line += `L${x(i)} ${y(list[i])}`;
+    nodes.push(svgNode('path', { class: 'panel-min-area', d: `${line}L${x(list.length - 1)} ${baseY}L${x(0)} ${baseY}Z` }), svgNode('path', { class: 'panel-min-line', d: line }), svgNode('circle', { class: 'panel-min-dot', cx: x(list.length - 1), cy: y(list.at(-1)), r: 2.6 }));
+  }
+  if (avg !== null) {
+    const ay = y(avg);
+    nodes.push(svgNode('line', { class: 'extra-avg-line', x1: L, x2: w - R, y1: ay, y2: ay }));
+    nodes.push(svgNode('text', { class: 'extra-avg-label', x: w - R, y: +(ay > T + 13 ? ay - 4 : ay + 11).toFixed(1), 'text-anchor': 'end' }, t('panelSpeedAvgTag', { rate: rate(avg) })));
+  }
+  nodes.push(svgNode('text', { class: 'extra-axis', x: L, y: h - 4, 'text-anchor': 'start' }, '#1'));
+  if (list.length >= 5) {
+    const mid = Math.floor((list.length - 1) / 2);
+    nodes.push(svgNode('text', { class: 'extra-axis', x: x(mid), y: h - 4, 'text-anchor': 'middle' }, `#${mid + 1}`));
+  }
+  nodes.push(svgNode('text', { class: 'extra-axis', x: w - R, y: h - 4, 'text-anchor': 'end' }, `#${list.length}`));
+  list.forEach((v, i) => {
+    const hit = svgNode('circle', { class: 'extra-hit', cx: x(i), cy: y(v), r: 6 });
+    hit.append(svgNode('title', null, `#${i + 1} · ${rate(v)} tok/s`));
+    nodes.push(hit);
+  });
+  svg.replaceChildren(...nodes);
+}
+
+function renderPanelUsageChart(usage) {
+  const body = $('usage-14d-body'), svg = $('panel-usage-chart');
+  if (!body || !svg) return;
+  if (!usage) { svg.dataset.renderKey = ''; return; }
+  const today = typeof usage.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(usage.today) ? usage.today : new Date().toISOString().slice(0, 10);
+  const dayMap = new Map();
+  for (const day of usage.days || []) {
+    if (!day?.date || !day.models) continue;
+    let total = 0, cacheRead = 0;
+    for (const r of Object.values(day.models)) { total += r?.total || 0; cacheRead += r?.cacheRead || 0; }
+    const prev = dayMap.get(day.date);
+    dayMap.set(day.date, { total: (prev?.total || 0) + total, cacheRead: (prev?.cacheRead || 0) + cacheRead });
+  }
+  const days14 = [];
+  let sum14 = 0;
+  for (let i = -13; i <= 0; i++) {
+    const date = isoShift(today, i), entry = dayMap.get(date);
+    const total = entry?.total || 0, cacheRead = Math.min(total, entry?.cacheRead || 0), fresh = Math.max(0, total - cacheRead);
+    sum14 += total;
+    days14.push({ date, total, cacheRead, fresh, isToday: i === 0 });
+  }
+  text('usage-14d-total', `${compact(sum14)} ${tokUnit(sum14)}`);
+  const w = Math.round(body.clientWidth), h = Math.round(body.clientHeight);
+  if (w < 60 || h < 48) return;
+  const sig = days14.map(d => `${d.date}:${d.total}:${d.cacheRead}`).join(',');
+  const key = [sig, w, h, chartThemeKey(), language.language].join('|');
+  if (svg.dataset.renderKey === key) return;
+  svg.dataset.renderKey = key;
+  const L = 40, R = 8, T = 10, B = 18, pw = Math.max(20, w - L - R), ph = Math.max(20, h - T - B);
+  const maxTot = Math.max(0, ...days14.map(d => d.total)), yMax = maxTot > 0 ? niceCeil(maxTot) : 1;
+  const y = v => +(T + ph * (1 - Math.max(0, Math.min(1, v / yMax)))).toFixed(1);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
+  svg.setAttribute('aria-label', `${t('panelUsage14d')} · ${compact(sum14)} ${tokUnit(sum14)}`);
+  const nodes = [];
+  for (const val of maxTot > 0 ? [0, yMax / 2, yMax] : [0]) {
+    const gy = y(val);
+    nodes.push(svgNode('line', { class: 'extra-grid', x1: L, x2: w - R, y1: gy, y2: gy }));
+    nodes.push(svgNode('text', { class: 'extra-axis', x: L - 5, y: +(gy + 3).toFixed(1), 'text-anchor': 'end' }, val === 0 ? '0' : compact(Math.round(val))));
+  }
+  const slot = pw / 14, bw = Math.max(4, Math.min(slot * 0.66, 28)), baseY = T + ph;
+  days14.forEach((d, i) => {
+    const bx = +(L + i * slot + (slot - bw) / 2).toFixed(1);
+    const g = svgNode('g', { class: d.isToday ? 'usage-bar is-today' : 'usage-bar', 'data-date': d.date });
+    g.append(svgNode('rect', { class: 'extra-hit', x: +(L + i * slot).toFixed(1), y: T, width: +slot.toFixed(1), height: ph }));
+    if (d.total > 0) {
+      const totalH = Math.max(2, (d.total / yMax) * ph);
+      let cacheH = d.cacheRead > 0 ? Math.max(d.fresh > 0 ? 1 : totalH, (d.cacheRead / d.total) * totalH) : 0;
+      cacheH = Math.min(totalH, cacheH);
+      const freshH = Math.max(0, totalH - cacheH);
+      if (cacheH > 0) g.append(svgNode('rect', { class: 'usage-bar-cache', x: bx, y: +(baseY - cacheH).toFixed(1), width: +bw.toFixed(1), height: +cacheH.toFixed(1), rx: 1.5 }));
+      if (freshH > 0) g.append(svgNode('rect', { class: 'usage-bar-fresh', x: bx, y: +(baseY - totalH).toFixed(1), width: +bw.toFixed(1), height: +freshH.toFixed(1), rx: 1.5 }));
+    } else {
+      g.append(svgNode('rect', { class: 'usage-bar-zero', x: bx, y: +(baseY - 1).toFixed(1), width: +bw.toFixed(1), height: 1 }));
+    }
+    const tip = d.total > 0 ? `${d.date} · ${compact(d.total)} ${tokUnit(d.total)} (${count(d.total)} · ${t('cacheRead')} ${compact(d.cacheRead)})` : `${d.date} · 0 toks`;
+    g.append(svgNode('title', null, tip));
+    nodes.push(g);
+  });
+  nodes.push(svgNode('text', { class: 'extra-axis', x: L, y: h - 4, 'text-anchor': 'start' }, days14[0].date.slice(5)));
+  nodes.push(svgNode('text', { class: 'extra-axis', x: +(L + 6.5 * slot).toFixed(1), y: h - 4, 'text-anchor': 'middle' }, days14[6].date.slice(5)));
+  nodes.push(svgNode('text', { class: 'extra-axis', x: w - R, y: h - 4, 'text-anchor': 'end' }, days14[13].date.slice(5)));
+  svg.replaceChildren(...nodes);
 }
 
 function renderPanelContextInspector(speed, comp, hasCapacity) {
@@ -571,6 +745,9 @@ function render() {
   const latestVal=!speed||legacyRate?null:!unreliableRate&&isFiniteRate(speed.latestTps)?speed.latestTps:isFiniteRate(speed.tps)?speed.tps:null;
   const trailSamples=speed&&!legacyRate?(Array.isArray(speed.recentTps)&&speed.recentTps.length?speed.recentTps.filter(v=>isFiniteRate(v)&&v>0):latestVal>0?[Math.round(latestVal*10)/10]:[]):[];
   renderPanelTrail(trailSamples);
+  lastTrailSamples=trailSamples;
+  lastSessionAvg=!legacyRate&&isFiniteRate(speed?.tps)&&speed.tps>0?speed.tps:null;
+  renderPanelSpeedChart(lastTrailSamples,lastSessionAvg);
   $('strip-tps').textContent = rate(speed?.tps);
   $('speed-tab').title=rate(speed?.tps)+' tok/s';
   $('session-tps').textContent = legacyRate?t('ratePending'):rate(speed?.tps);
@@ -688,6 +865,7 @@ function render() {
   }
   const taskNote=taskUsage?.state==='loading'?t('taskLoading'):taskUsage?.state==='partial'?t(taskUsage.loadedSubagents===0?'taskCurrentOnly':'taskPartial'):'';
   text('cache-note',taskNote);hidden('cache-note',!taskNote);
+  updateUsageEntry(snapshot.usage);usageDashboard?.update(snapshot.usage);
   $('connection-dot').className = `connection-dot ${snapshot.connection}`;
   $('connection-dot').title = t(snapshot.connection === 'live'?'live':snapshot.connection === 'stale'?'stale':'offline');
   const timestamp = snapshot.quotaUpdatedAt ? new Date(snapshot.quotaUpdatedAt).toLocaleTimeString(language.language,{hour12:false}) : null;
@@ -720,37 +898,41 @@ function refreshBusy(busy){
   const button=$('refresh-button');button.setAttribute('aria-busy',String(busy));button.setAttribute('aria-disabled',String(busy));
   button.dataset.i18nAria=busy?'refreshing':'refreshStats';button.title=t(button.dataset.i18nAria);button.setAttribute('aria-label',button.title);
 }
-function refreshManually(){
-  if(manualRequest)return;
+function refreshManually(syncUsage=false){
+  if(manualRequest)return manualRequest;
   refreshBusy(true);const started=performance.now();
   manualRequest=(async()=>{
-    try{if(pending)await refreshRequest;await refresh(true,{includeComposition:compositionExpanded});}
+    try{if(pending)await refreshRequest;await refresh(true,{includeComposition:compositionExpanded,usageSync:syncUsage});}
     finally{
       const remaining=250-(performance.now()-started);
       if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
       refreshBusy(false);manualRequest=null;
     }
   })();
+  return manualRequest;
 }
-function refresh(force = false, { includeComposition = false } = {}) {
-  if (pending && !includeComposition) return refreshRequest;
-  if (pending && includeComposition) return refreshRequest.then(() => refresh(force, { includeComposition: true }));
+function refresh(force = false, { includeComposition = false, usageSync = false } = {}) {
+  if (pending && !includeComposition && !usageSync) return refreshRequest;
+  if (pending && (includeComposition || usageSync)) return refreshRequest.then(() => refresh(force, { includeComposition, usageSync }));
   pending = true;
   if (includeComposition) compositionLoading = true;
+  const scopeEpoch = scopeRequestEpoch;
   refreshRequest=(async()=>{
   try {
     const params = new URLSearchParams();
     if (host?.conversationId) params.set('conversationId',host.conversationId);
     if (force) params.set('force','1');
     if (includeComposition) params.set('includeComposition','1');
+    if (usageSync) params.set('usageSync','1');
     const transport = host?.fetch ? host.fetch.bind(host) : fetch;
     const response = await transport(`/api/metrics?${params}`,{cache:'no-store'});
     if (!response.ok) throw new Error(t('panelUnavailable'));
     const value = await response.json();
     if (!['live','stale','offline'].includes(value.connection)) throw new Error(t('invalidData'));
+    if (scopeEpoch !== scopeRequestEpoch && snapshot?.usage && value.usage?.scope && value.usage.scope !== usageScope.scope) value.usage = snapshot.usage;
     snapshot = value;
     if(Object.hasOwn(value,'theme'))themeController.setHostTheme(value.theme);
-    if(value.preferences){preferences.sync(value.preferences);speedStyle.sync(value.preferences);cacheRateMode.sync(value.preferences);}
+    if(value.preferences){preferences.sync(value.preferences);speedStyle.sync(value.preferences);cacheRateMode.sync(value.preferences);usageScope.sync(value.preferences);syncPrefFlags(value.preferences);}
     serverOffset = Date.parse(value.serverTime) - Date.now();
     if (!Number.isFinite(serverOffset)) serverOffset = 0;
     render();
@@ -774,12 +956,19 @@ $('panel-context-inspect')?.addEventListener('click', () => {
   const hasComp = Boolean(comp && (!comp.conversationId || !activeConv || comp.conversationId === activeConv));
   if (compositionExpanded && !hasComp) void refresh(false, { includeComposition: true });
 });
+const openUsageDashboard=trigger=>{if(!usageDashboard||!snapshot?.usage)return;usageDashboard.open(snapshot.usage,trigger);void refresh(true,{usageSync:true});};
+$('open-usage')?.addEventListener('click',()=>openUsageDashboard($('open-usage')));
+$('usage-14d-body')?.addEventListener('click',()=>openUsageDashboard($('usage-14d-body')));
+$('usage-14d-body')?.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();openUsageDashboard($('usage-14d-body'));}});
+const chartResize=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{for(const entry of entries){if(entry.target.id==='speed-trend-body')renderPanelSpeedChart(lastTrailSamples,lastSessionAvg);else if(entry.target.id==='usage-14d-body')renderPanelUsageChart(snapshot?.usage);}}):null;
+if($('speed-trend-body'))chartResize?.observe($('speed-trend-body'));
+if($('usage-14d-body'))chartResize?.observe($('usage-14d-body'));
 $('quota-group').addEventListener('change', event => { selectedGroup = event.target.value === autoGroupId ? null : event.target.value; render(); });
-$('refresh-button').addEventListener('click', refreshManually);
+$('refresh-button').addEventListener('click', () => void refreshManually());
 languagePicker=language.mountLanguagePicker({button:$('language-toggle'),parent:document.body,choose:value=>preferences.choose(value)});
 for(const button of document.querySelectorAll('[data-speed-style-choice]'))button.addEventListener('click',()=>void speedStyle.choose(button.dataset.speedStyleChoice));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-window.addEventListener('pagehide',()=>{preferences.dispose();speedStyle.dispose();cacheRateMode.dispose();languagePicker.close(false);});
+window.addEventListener('pagehide',()=>{preferences.dispose();speedStyle.dispose();cacheRateMode.dispose();usageScope.dispose();languagePicker.close(false);});
 window.addEventListener('pageshow',event=>{if(event.persisted)preferences=connectPreferences();});
 setInterval(updateCountdowns,1000);
 applySpeedStyle();

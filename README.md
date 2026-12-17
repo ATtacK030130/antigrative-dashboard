@@ -7,7 +7,7 @@
 Token throughput, cache hits and context usage in the model selector row. Hover over context for pace forecasts, window usage and five-hour / weekly quotas too.<br>
 Keep the summary visible. Hover for the details.
 
-[![Version 0.9.30](https://img.shields.io/badge/version-0.9.30-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
+[![Version 0.9.31](https://img.shields.io/badge/version-0.9.31-91adff?style=flat-square&labelColor=252936)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-83d8b9?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![Antigravity 2.34.0](https://img.shields.io/badge/Antigravity-2.34.0-c5a0ff?style=flat-square&labelColor=252936)](COMPATIBILITY.md)
 [![MIT](https://img.shields.io/badge/license-MIT-d4d9e6?style=flat-square&labelColor=252936)](LICENSE)
@@ -16,7 +16,7 @@ Keep the summary visible. Hover for the details.
 
 </div>
 
-**v0.9.30** keeps the context composition inspector inside the conversation pane when the Desktop browser side panel is open, so it is no longer clipped. Narrow panes stack its columns or show it as a bottom sheet. [Changelog](CHANGELOG.md).
+**v0.9.31** stretches the Desktop side panel to fill the aux pane, centers it in wide panes up to 960px, adds the full token usage dashboard (activity heatmaps, iceberg chart, and punch card) under **Cache → View token usage**, and fills tall side-panel cards with recent-speed and 14-day usage charts (#43). [Changelog](CHANGELOG.md).
 
 **v0.9.25:** Adds the `window.antigrativeDashboard` v1 runtime integration API (`setVisibility` for independent `speed` / `cache` / `context` / `quota` control, `setTheme` / `resetTheme`, `subscribe`, and the `antigrative-dashboard:ready` event) without adding extra UI clutter, moves auto-derived Shadow DOM theme tokens into an internal stylesheet so third-party themes can override `--pulse-*` on `[data-ag-pulse-bar]` without `!important`, and exposes stable `::part()` hooks (#37). [Integration guide](docs/INTEGRATION.md) · [Release notes](https://github.com/ATtacK030130/antigrative-dashboard/releases/tag/v0.9.25) · [Compatibility](COMPATIBILITY.md).
 
@@ -43,6 +43,8 @@ Keep the summary visible. Hover for the details.
 </table>
 
 <sub>Real live screenshots captured from Antigravity Desktop 2.34.0 running v0.9.15 (desktop App widget, not IDE screenshots). Language choices are at the bottom of context details.</sub>
+
+Open the activity heatmap, iceberg chart, and punch card from **Cache → View token usage** (available in both the Desktop side panel and the inline composer bar).
 
 **Keep working. The numbers are already there.**
 
@@ -72,7 +74,7 @@ Keep the summary visible. Hover for the details.
 ## Antigravity IDE
 
 **v0.7.0** adds a separate VSIX for Google's own standalone IDE. Download
-`antigrative-dashboard-ide-0.9.30.vsix` from the release and choose **Install from VSIX…**
+`antigrative-dashboard-ide-0.9.31.vsix` from the release and choose **Install from VSIX…**
 in the IDE's Extensions view. No desktop App installation is required.
 
 Fully quit the IDE, then start it with

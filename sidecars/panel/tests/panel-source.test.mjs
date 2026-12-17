@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Script,runInNewContext} from 'node:vm';
 import {readFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {panelAppSource,panelPageSource} from '../panel-source.mjs';
+const PANEL_DIR=dirname(fileURLToPath(new URL('../panel-source.mjs',import.meta.url)));
 
 test('sidecar bundle parses as classic JavaScript and waits for its DOM',()=>{
  const source=panelAppSource();assert.doesNotThrow(()=>new Script(source));
@@ -47,4 +50,18 @@ test('missing, malformed and unrelated manifests hide the badge without breaking
  for(const readManifest of [()=>'{bad json',()=>{throw Error('ENOENT');}]){
   assert.match(panelPageSource({readManifest}),/id="panel-version" hidden><\/span>/);
  }
+});
+
+test('panel bundle embeds pricing and usage-ui factories and busts cache when either changes',()=>{
+ const source=panelAppSource();
+ assert.match(source,/const createPricing=\(/);
+ assert.match(source,/const createUsageDashboard=\(/);
+ assert.doesNotThrow(()=>new Script(source));
+ const hashOf=html=>html.match(/app\.js\?v=([a-f0-9]{16})/)?.[1];
+ const baseRead=name=>readFileSync(join(PANEL_DIR,name),'utf8');
+ const baseHash=hashOf(panelPageSource({read:baseRead}));
+ const withUsageChange=hashOf(panelPageSource({read:name=>baseRead(name)+(name==='../../compat/usage-ui.cjs'?'\n// usage-ui-bust':'')}));
+ const withPricingChange=hashOf(panelPageSource({read:name=>baseRead(name)+(name==='../../compat/pricing.cjs'?'\n// pricing-bust':'')}));
+ assert.notEqual(withUsageChange,baseHash,'usage-ui.cjs changes must invalidate panel asset hash');
+ assert.notEqual(withPricingChange,baseHash,'pricing.cjs changes must invalidate panel asset hash');
 });

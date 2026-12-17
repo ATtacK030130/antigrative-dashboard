@@ -5,8 +5,7 @@ import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 const HERE=dirname(fileURLToPath(import.meta.url));
-export function panelAppSource(){
- const read=name=>readFileSync(join(HERE,name),'utf8');
+export function panelAppSource({read=name=>readFileSync(join(HERE,name),'utf8')}={}){
  const factory=name=>{
   const source=read('../../compat/'+name+'.cjs'),prefix='module.exports = ',index=source.indexOf(prefix);
   if(index<0)throw Error('Panel factory format changed: '+name);
@@ -18,7 +17,7 @@ export function panelAppSource(){
  }
  const format=read('format.mjs').replace(/^export function /gm,'function ');
  if(/^\s*(?:import|export)\b/m.test(app+format))throw Error('Unsupported panel module dependency');
- return `(()=>{'use strict';\n${format}\nconst createI18n=(${factory('i18n')});\nconst createTheme=(${factory('theme')});\n${app}\n})();`;
+ return `(()=>{'use strict';\n${format}\nconst createI18n=(${factory('i18n')});\nconst createTheme=(${factory('theme')});const createPricing=(${factory('pricing')});const createUsageDashboard=(${factory('usage-ui')});\n${app}\n})();`;
 }
 
 function panelVersion(readManifest){
@@ -31,9 +30,9 @@ function panelVersion(readManifest){
  }catch{return null;}
 }
 
-export function panelPageSource({readManifest=()=>readFileSync(join(HERE,'../../plugin.json'),'utf8')}={}){
+export function panelPageSource({readManifest=()=>readFileSync(join(HERE,'../../plugin.json'),'utf8'),read=name=>readFileSync(join(HERE,name),'utf8')}={}){
  const assets=/(href|src)="\/(theme\.css|styles\.css|app\.js)(?:\?[^\"]*)?"/g;
- let html=readFileSync(join(HERE,'index.html'),'utf8').replace(/<meta name="ag-pulse-panel-assets"[^>]*>/g,'').replace(assets,'$1="/$2"');
+ let html=read('index.html').replace(/<meta name="ag-pulse-panel-assets"[^>]*>/g,'').replace(assets,'$1="/$2"');
  const release=panelVersion(readManifest);
  if(release){
   // The title keeps the version discoverable when the narrow layout hides its
@@ -41,6 +40,6 @@ export function panelPageSource({readManifest=()=>readFileSync(join(HERE,'../../
   html=html.replace('<span id="panel-name">',`<span id="panel-name" title="Antigrative Dashboard v${release}">`)
    .replace('<span class="version-tag" id="panel-version" hidden></span>',`<span class="version-tag" id="panel-version" title="v${release}">v${release}</span>`);
  }
- const version=createHash('sha256').update(html).update(panelAppSource()).update(readFileSync(join(HERE,'styles.css'))).update(readFileSync(join(HERE,'../../compat/theme.cjs'))).digest('hex').slice(0,16);
+ const version=createHash('sha256').update(html).update(panelAppSource({read})).update(read('styles.css')).update(read('../../compat/theme.cjs')).update(read('../../compat/pricing.cjs')).update(read('../../compat/usage-ui.cjs')).digest('hex').slice(0,16);
  return html.replace(assets,(_,attribute,path)=>`${attribute}="/${path}?v=${version}"`).replace('</head>',`<meta name="ag-pulse-panel-assets" content="${version}"></head>`);
 }
