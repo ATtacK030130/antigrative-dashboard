@@ -5,7 +5,14 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { generating, busy, cleanText } from './metrics.mjs';
+
+let promptBand = null;
+try { promptBand = createRequire(import.meta.url)('../compat/pricing.cjs')().promptBand; } catch {}
+
+const own = (object, key) => object && Object.hasOwn(object, key) ? object[key] : undefined;
+const setOwn = (object, key, value) => Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
 
 export const SCHEMA = 1;
 const MAX_GAP = 120000;   // a single sample interval counts as generation for at most 2 minutes
@@ -71,12 +78,40 @@ export function update(previous, metrics, key, now = Date.now()) {
   record.genMs += gen;
   if (changed) {
     add(record.observed);
-    const day = record.days[dayKey(now)] ||= { ...bucket(), models: {} };
+    const dk = dayKey(now);
+    const day = own(record.days, dk) || (record.days[dk] = { ...bucket(), models: {} });
+    day.models ||= {};
     add(day);
-    const model = cleanText(metrics.model || record.model || 'unknown', 48);
-    if (day.models[model] || Object.keys(day.models).length < MODEL_LIMIT) {
-      const entry = day.models[model] ||= { input: 0, output: 0 };
-      entry.input += dIn; entry.output += dOut;
+    const model = cleanText(metrics.model || record.model || 'unknown', 48) || 'unknown';
+    let entry = own(day.models, model);
+    if (!entry && Object.keys(day.models).length < MODEL_LIMIT) {
+      entry = { input: 0, output: 0 };
+      setOwn(day.models, model, entry);
+    }
+    if (entry) {
+      entry.input = (Number(entry.input) || 0) + dIn;
+      entry.output = (Number(entry.output) || 0) + dOut;
+      if (request) {
+        entry.requests = (Number(entry.requests) || 0) + 1;
+        if (request.input !== null) entry.uncached = (Number(entry.uncached) || 0) + request.input;
+        if (request.output !== null) entry.requestOutput = (Number(entry.requestOutput) || 0) + request.output;
+        if (cacheComplete) {
+          const promptTotal = request.input + request.cacheRead + (request.cacheWrite || 0);
+          entry.cacheRead = (Number(entry.cacheRead) || 0) + request.cacheRead;
+          entry.cacheWrite = (Number(entry.cacheWrite) || 0) + (request.cacheWrite || 0);
+          entry.cacheBase = (Number(entry.cacheBase) || 0) + promptTotal;
+          if (request.output !== null && promptBand) {
+            const bandKey = promptBand(promptTotal);
+            const bands = entry.priceBands && typeof entry.priceBands === 'object' ? entry.priceBands : (entry.priceBands = {});
+            const band = own(bands, bandKey) || (bands[bandKey] = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, requests: 0 });
+            band.uncached += request.input;
+            band.cacheRead += request.cacheRead;
+            band.cacheWrite += request.cacheWrite || 0;
+            band.output += request.output;
+            band.requests += 1;
+          }
+        }
+      }
     }
   }
 
@@ -88,7 +123,7 @@ export function update(previous, metrics, key, now = Date.now()) {
     if (metrics.state === 'idle') { record.lastTurn = { ...record.turn, end: now }; record.turn = null; }
   } else if (changed && record.lastTurn && now - record.lastTurn.end < LATE_MS) add(record.lastTurn);
 
-  record.last = { t: now, state: metrics.state, input: totals.input, output: totals.output, cost, usage: usageKey };
+  record.last = { t: now, state: metrics.state, input: totals.input, output: totals.output, cost, usage: hasUsage ? usageKey : (last?.usage ?? usageKey) };
   record.lastSeen = now;
   record.model = metrics.model || record.model;
   record.modelId = metrics.modelId || record.modelId || null;

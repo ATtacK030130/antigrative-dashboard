@@ -1,6 +1,6 @@
 // Optional local text estimates. Never substitute these for host context or
 // request usage. The cache contains numeric summaries, not transcript bodies.
-import {open,realpath,stat} from 'node:fs/promises';
+import {lstat,open,realpath,stat} from 'node:fs/promises';
 import {join,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
@@ -22,6 +22,105 @@ const reasons=['reading','missing','unsafe-path','invalid-boundary','row-limit',
 export function transcriptBrainRoot(host='app'){
  if(!['app','ide'].includes(host))throw Error('Unsupported transcript host');
  return join(homedir(),'.gemini',host==='ide'?'antigravity-ide':'antigravity','brain');
+}
+export function cliTranscriptBrainRoot(home=homedir()){
+ return join(home,'.gemini','antigravity-cli','brain');
+}
+export async function streamTranscriptMetricRows(file,{startOffset=0,expectedAnchors=null,maxBytes=Infinity,maxRows=Infinity,passMs=Infinity,isCurrent=()=>true,onRow}={}){
+ const info=await lstat(file,{bigint:true});
+ if(info.isSymbolicLink()||!info.isFile())return null;
+ const size=Number(info.size);
+ if(!Number.isSafeInteger(size)||size<0)return null;
+ const handle=await open(file,'r');
+ try{
+  const opened=await handle.stat({bigint:true});
+  if(opened.dev!==info.dev||opened.ino!==info.ino)return null;
+  let offset=Number.isSafeInteger(startOffset)&&startOffset>0?startOffset:0;
+  let reset=false;
+  let anchors=Array.isArray(expectedAnchors)?expectedAnchors.slice(0,2):[];
+  if(offset>size){offset=0;anchors=[];reset=true;}
+  else if(offset>0&&anchors.length){
+   for(const anchor of anchors){
+    if(!anchor||!Number.isSafeInteger(anchor.offset)||!Number.isSafeInteger(anchor.length)||anchor.offset<0||anchor.length<=0||anchor.length>65536||anchor.offset+anchor.length>size){offset=0;anchors=[];reset=true;break;}
+    const bytes=Buffer.alloc(anchor.length);
+    const read=await handle.read(bytes,0,bytes.length,anchor.offset);
+    if(read.bytesRead!==bytes.length||digest(bytes)!==anchor.hash){offset=0;anchors=[];reset=true;break;}
+   }
+  }
+  const buffer=Buffer.alloc(65536);
+  const end=Number.isFinite(maxBytes)?Math.min(size,offset+maxBytes):size;
+  const deadline=Number.isFinite(passMs)?performance.now()+passMs:Infinity;
+  let lineStarted=false,badLine=false,parser=null,decoder=new StringDecoder('utf8');
+  let committedOffset=offset,rowsRead=0,badLines=0,limited=false;
+  const acceptLine=()=>{
+   if(lineStarted&&!badLine&&parser){
+    try{
+     const record=parser.end();
+     if(count(record?.step_index)&&typeof record.type==='string'&&record.type.length&&record.type.length<=128){
+      if(rowsRead>=maxRows){limited=true;}
+      else{
+       rowsRead++;
+       onRow?.({
+        index:record.step_index,
+        type:stepType(record.type),
+        createdAt:typeof record.created_at==='string'&&Number.isFinite(Date.parse(record.created_at))?new Date(record.created_at).toISOString():null,
+        model:typeof record.model==='string'?record.model.slice(0,256):null,
+        inputTokens:tokenValue(record.input_tokens),
+        cacheReadTokens:tokenValue(record.cache_read_tokens),
+        cacheWriteTokens:tokenValue(record.cache_write_tokens),
+        outputTokens:tokenValue(record.output_tokens),
+       });
+      }
+     }
+    }catch{badLines++;}
+   }else if(lineStarted&&badLine){badLines++;}
+   parser=null;lineStarted=false;badLine=false;decoder=new StringDecoder('utf8');
+  };
+  // A single projected line may exceed the slice. Finish that line rather
+  // than retrying its first bytes forever; still yield between chunks.
+  const initialOffset=offset;
+  while(offset<size&&isCurrent()&&(offset<end||committedOffset===initialOffset)){
+   const toRead=Math.min(buffer.length,(offset<end?end:size)-offset);
+   const {bytesRead}=await handle.read(buffer,0,toRead,offset);
+   if(!bytesRead)break;
+   const chunk=buffer.subarray(0,bytesRead);
+   const anchor={offset,length:bytesRead,hash:digest(chunk)};
+   if(!anchors.length)anchors=[anchor];else anchors=[anchors[0],anchor];
+   let start=0;
+   for(let i=0;i<bytesRead;i++){
+    if(chunk[i]!==0x0a)continue;
+    const part=decoder.write(chunk.subarray(start,i))+decoder.end();
+    if(part.trim().length||lineStarted){
+     lineStarted=true;parser??=new TrajectoryJson({projection:metricsProjection,maxRetainedBytes:32768});
+     if(!badLine){try{parser.write(part);}catch{badLine=true;}}
+    }
+    acceptLine();
+    if(limited)break;
+    committedOffset=offset+i+1;
+    start=i+1;
+    if(rowsRead>=maxRows&&committedOffset<size){limited=true;break;}
+   }
+   if(!limited&&start<bytesRead){
+    const part=decoder.write(chunk.subarray(start,bytesRead));
+    if(part.trim().length||lineStarted){
+     lineStarted=true;parser??=new TrajectoryJson({projection:metricsProjection,maxRetainedBytes:32768});
+     if(!badLine){try{parser.write(part);}catch{badLine=true;}}
+    }
+   }
+   offset+=bytesRead;
+   if(limited||(performance.now()>=deadline&&committedOffset>initialOffset))break;
+   await yieldLoop();
+  }
+  const eof=!limited&&offset===size;
+  if(eof&&lineStarted){
+   const tail=decoder.end();
+   if(tail&&!badLine){parser??=new TrajectoryJson({projection:metricsProjection,maxRetainedBytes:32768});try{parser.write(tail);}catch{badLine=true;}}
+   const before=rowsRead;
+   acceptLine();
+   if(rowsRead>before)committedOffset=size;
+  }
+  return {offset:committedOffset,eof,reset,badLines,rowsRead,anchors,size,dev:String(info.dev),ino:String(info.ino),mtimeNs:String(info.mtimeNs),ctimeNs:String(info.ctimeNs)};
+ }finally{await handle.close();}
 }
 export function safeTranscriptStats(value){
  if(!value||typeof value!=='object'||!statuses.includes(value.status)||value.version!==undefined&&value.version!==1)return null;

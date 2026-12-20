@@ -24,6 +24,7 @@ async function entryFixture(host,url,selection=false){
     'node:http':{createServer(handler){if(host!=='preview')throw Error('Unexpected preview server');http=handler;return {listen(){}};}},
     'node:module':{createRequire:()=>()=>()=>({css:()=>''})},
     'store.mjs':{MetricsStore:Store},'usage.mjs':{DesktopUsage:Usage,UsageLedger:class{constructor(directory,options){state.interactive=options?.interactive;}}},
+    'cli-usage.mjs':{CliUsageCollector:class{constructor(ledger,options){state.predicates.push(options.owns);}sync(){}pollHot(){}dispose(){}}},
     'sdk.mjs':{loadSidecarSdk:async()=>({SidecarApp:App,Response:class{}})},
     'runtime-ui.mjs':{RuntimeUi:Ui,makeRendererSource:()=>''},
     'platform.mjs':{agentExecutables:()=>[],isRemoteHeadlessHost:()=>false,platformPaths:()=>({data:'fixture',settings:'settings.json'})},
@@ -58,6 +59,7 @@ async function entryFixture(host,url,selection=false){
     return {inlineInputs,panelInputs:state.metricsInputs,statuses};
   }
   for(const input of [{conversationId:'fixture'}, {force:true}, {conversationId:'fixture',force:true}, {conversationId:'fixture',force:true,usageSync:'true'}])await snapshot(input);
+  if(host==='app')await snapshot({usageOnly:true,usageScope:'cli'}, {port:12345});
   await snapshot({usageOnly:true,usageScope:'local'});
   const ordinarySyncs=state.syncs.length,ordinarySnapshots=[...state.snapshots];
   await snapshot({conversationId:'fixture',force:true,usageSync:true});

@@ -15,6 +15,9 @@ test('quota labels and selection agree across IDs, display names and order in al
     assert.equal(ui.chooseQuotaGroup(groups,'Gemini Flash').id,'gemini');
     assert.equal(ui.chooseQuotaGroup(groups,'Gemini 4 Hydrogen (XHigh)').id,'gemini');
     assert.equal(ui.chooseQuotaGroup(groups,'Gemini 4 Neon (High)').id,'gemini');
+    assert.equal(ui.chooseQuotaGroup(groups,'Gemini Neon (High)').id,'gemini');
+    assert.equal(ui.chooseQuotaGroup(groups,'Gemini Helium (High)').id,'gemini');
+    assert.equal(ui.chooseQuotaGroup(groups,'Helium (High)').id,'gemini');
     assert.equal(ui.chooseQuotaGroup(groups,'Neon (High)').id,'gemini');
     assert.equal(ui.chooseQuotaGroup(groups,'Orchestrator (Carbon)').id,'gemini');
     assert.equal(ui.chooseQuotaGroup(groups,'GPT-5').id,'3p');

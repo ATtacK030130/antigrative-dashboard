@@ -66,7 +66,9 @@ module.exports = function installAgPulseIpc(electron, authorities) {
     if(input.quotaRefresh===true)url.searchParams.set('quotaRefresh','1');
     if(input.includeComposition===true)url.searchParams.set('includeComposition','1');
     if(input.usageOnly===true)url.searchParams.set('usageOnly','1');
-    if(input.usageScope==='local'||input.usageScope==='account')url.searchParams.set('usageScope',input.usageScope);
+    if(input.usageSync===true)url.searchParams.set('usageSync','1');
+    if(input.usageOpen===true)url.searchParams.set('usageOpen','1');
+    if(input.usageScope==='local'||input.usageScope==='account'||input.usageScope==='cli')url.searchParams.set('usageScope',input.usageScope);
     return await new Promise(resolve=>{
       const req=http.get(url,res=>{
         let body='';res.setEncoding('utf8');

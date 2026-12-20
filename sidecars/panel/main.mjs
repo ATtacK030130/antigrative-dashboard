@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { MetricsStore } from './store.mjs';
 import { SessionHistory } from './history.mjs';
 import { DesktopUsage, UsageLedger } from './usage.mjs';
+import { CliUsageCollector } from './cli-usage.mjs';
 import { RemoteAppClient, RemoteAppSshRegistry } from './ssh-remote.mjs';
 import { loadSidecarSdk } from './sdk.mjs';
 import { RuntimeUi, makeRendererSource } from '../../compat/runtime-ui.mjs';
@@ -30,7 +31,9 @@ const owns=()=>(!ownership||ownership.owns())&&settingsCache.enabled!==false;
 const sharedLedger = new UsageLedger(undefined,{interactive:true});
 const localStore = new MetricsStore(undefined,{owns});
 const LIVE_ATTRIBUTION_GRACE_MS = 15 * 60 * 1000;
-const localUsage = new DesktopUsage(localStore,sharedLedger,{host:'app',owns,liveAttributionGraceMs:LIVE_ATTRIBUTION_GRACE_MS});
+const localCliEnabled = !isRemoteHeadlessHost();
+const localCliCollector = localCliEnabled ? new CliUsageCollector(sharedLedger, { owns }) : null;
+const localUsage = new DesktopUsage(localStore,sharedLedger,{host:'app',owns,cliCollector:localCliCollector,includeCli:localCliEnabled,liveAttributionGraceMs:LIVE_ATTRIBUTION_GRACE_MS});
 localStore.onTrajectory=async(scope,id,raw,options={})=>{
   const {isCurrent=()=>true}=options;
   if(isCurrent()!==true)return;
@@ -152,11 +155,11 @@ const metrics = async (input, targetContext = null) => {
       try{if(await store.refreshIdentity({force:true}))await store.refreshQuota(false);}
       catch{try{await store.snapshot({conversationId:null,force:false,selectLatest:false});}catch{}}
     }
-    const requestedScope=(input.usageScope==='local'||input.usageScope==='account')?input.usageScope:(prefs?.usageScope||'account');
-    return {connection:store.quota?'live':'stale',groups:store.quota||[],speed:null,usage:await usage.snapshot({sync:false,scope:requestedScope,groups:store.quota,maxWaitMs:350}),preferences:prefs,theme,integration:integration.health};
+    const requestedScope=(input.usageScope==='local'||input.usageScope==='account'||input.usageScope==='cli')?input.usageScope:(prefs?.usageScope||'account');
+    return {connection:store.quota?'live':'stale',groups:store.quota||[],speed:null,usage:await usage.snapshot({sync:input.usageSync===true,usageOpen:input.usageOpen===true,scope:requestedScope,groups:store.quota,maxWaitMs:350}),preferences:prefs,theme,integration:integration.health};
   }
   const base=await store.snapshot(input);if(input?.usageSync===true)void usage.sync(true);
-  return {...base,...(ctx.composerModel?{composerModel:ctx.composerModel}:{}),usage:await usage.snapshot({sync:input?.usageSync===true,scope:prefs?.usageScope||'account',groups:base.groups,maxWaitMs:350}).catch(()=>null),preferences:prefs,theme,integration:integration.health};
+  return {...base,...(ctx.composerModel?{composerModel:ctx.composerModel}:{}),usage:await usage.snapshot({sync:input?.usageSync===true,usageOpen:input?.usageOpen===true,scope:prefs?.usageScope||'account',groups:base.groups,maxWaitMs:350}).catch(()=>null),preferences:prefs,theme,integration:integration.health};
 };
 const pricingSource=()=>{const s=readFileSync(join(HERE,'..','..','compat','pricing.cjs'),'utf8');return `window.__agPulsePricingFactory=(${s.slice(s.indexOf('module.exports = ')+17).trim().replace(/;$/,'')});`;};
 const usageSource=()=>{const s=readFileSync(join(HERE,'..','..','compat','usage-ui.cjs'),'utf8');return `window.__agPulseUsageFactory=(${s.slice(s.indexOf('module.exports = ')+17).trim().replace(/;$/,'')});`;};
@@ -261,7 +264,7 @@ if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
   app.page('/i18n.js',i18nModule);
   app.page('/theme.js',themeModule);
   app.api('/theme.css',()=>new Response(themeCss(),{contentType:'text/css'}),'GET');
-  app.api('/api/metrics', data => metrics({ conversationId: data.conversationId || null, force: data.force === true || data.force === '1', quotaRefresh: data.quotaRefresh === true || data.quotaRefresh === '1', ...(data.includeComposition === true || data.includeComposition === '1' ? { includeComposition: true } : {}), ...(data.usageOnly === true || data.usageOnly === '1' ? { usageOnly: true } : {}), ...(data.usageSync === true || data.usageSync === '1' ? { usageSync: true } : {}), ...(data.usageScope === 'local' || data.usageScope === 'account' ? { usageScope: data.usageScope } : {}) }), 'GET');
+  app.api('/api/metrics', data => metrics({ conversationId: data.conversationId || null, force: data.force === true || data.force === '1', quotaRefresh: data.quotaRefresh === true || data.quotaRefresh === '1', ...(data.includeComposition === true || data.includeComposition === '1' ? { includeComposition: true } : {}), ...(data.usageOnly === true || data.usageOnly === '1' ? { usageOnly: true } : {}), ...(data.usageSync === true || data.usageSync === '1' ? { usageSync: true } : {}), ...(data.usageOpen === true || data.usageOpen === '1' ? { usageOpen: true } : {}), ...(data.usageScope === 'local' || data.usageScope === 'account' || data.usageScope === 'cli' ? { usageScope: data.usageScope } : {}) }), 'GET');
   app.api('/api/integration', () => integration.health, 'GET');
   app.api('/api/preferences',()=>preferences.snapshot(),'GET');
   app.api('/api/preferences',async data=>{try{return await preferences.set(data);}catch{return new Response(JSON.stringify({error:'Language preference could not be saved'}),{status:400,contentType:'application/json'});}},'POST');
@@ -304,7 +307,7 @@ if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (url.pathname === '/api/metrics') {
       if (req.headers.origin && req.headers.origin !== `http://${host}`) { res.writeHead(403); res.end(); return; }
-      try { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); const scopeParam = url.searchParams.get('usageScope'); res.end(JSON.stringify(await metrics({ conversationId: url.searchParams.get('conversationId'), force: url.searchParams.get('force') === '1', quotaRefresh: url.searchParams.get('quotaRefresh') === '1', ...(url.searchParams.get('includeComposition') === '1' ? { includeComposition: true } : {}), ...(url.searchParams.get('usageOnly') === '1' ? { usageOnly: true } : {}), ...(url.searchParams.get('usageSync') === '1' ? { usageSync: true } : {}), ...(scopeParam === 'local' || scopeParam === 'account' ? { usageScope: scopeParam } : {}) }))); }
+      try { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); const scopeParam = url.searchParams.get('usageScope'); res.end(JSON.stringify(await metrics({ conversationId: url.searchParams.get('conversationId'), force: url.searchParams.get('force') === '1', quotaRefresh: url.searchParams.get('quotaRefresh') === '1', ...(url.searchParams.get('includeComposition') === '1' ? { includeComposition: true } : {}), ...(url.searchParams.get('usageOnly') === '1' ? { usageOnly: true } : {}), ...(url.searchParams.get('usageSync') === '1' ? { usageSync: true } : {}), ...(url.searchParams.get('usageOpen') === '1' ? { usageOpen: true } : {}), ...(scopeParam === 'local' || scopeParam === 'account' || scopeParam === 'cli' ? { usageScope: scopeParam } : {}) }))); }
       catch { res.writeHead(500); res.end('{"error":"数据暂时不可用"}'); }
       return;
     }

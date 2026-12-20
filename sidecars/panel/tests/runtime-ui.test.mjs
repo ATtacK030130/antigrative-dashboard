@@ -43,6 +43,7 @@ test('binding requests allow historical sync only with an explicit boolean true'
   for(const usageSync of [false,1,'true',{},null])assert.deepEqual(validatedInput({conversationId:null,usageSync}),{conversationId:null,force:false});
   for(const quotaRefresh of [false,1,'true',{},null])assert.deepEqual(validatedInput({conversationId:null,quotaRefresh}),{conversationId:null,force:false});
   assert.deepEqual(validatedInput({conversationId:null,usageOnly:true,usageScope:'account'}),{conversationId:null,force:false,usageOnly:true,usageScope:'account'});
+  assert.deepEqual(validatedInput({conversationId:null,usageOnly:true,usageScope:'cli',usageOpen:true}),{conversationId:null,force:false,usageOnly:true,usageScope:'cli',usageOpen:true});
   assert.deepEqual(validatedInput({conversationId:null,usageOnly:'1',usageScope:'invalid'}),{conversationId:null,force:false});
 });
 

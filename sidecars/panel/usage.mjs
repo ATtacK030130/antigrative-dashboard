@@ -9,16 +9,17 @@ import {discoverLocalConversations,conversationId} from './local-conversations.m
 import {setImmediate as yieldToLiveRequests} from 'node:timers/promises';
 import {delegatedIds} from './delegation.mjs';
 import {collectionFailure} from './collection-state.mjs';
-import {syncAndSummarizeIndex,findForeignRequestIds,classifyRequestOwnership} from './usage-index.mjs';
+import {syncAndSummarizeIndex,findForeignRequestIds,classifyRequestOwnership,hasCliUsageInIndex} from './usage-index.mjs';
+import {HASH,LOCAL_SCOPE,CLI_SCOPE,isAuthBucket} from './usage-scopes.mjs';
 import {QuotaEstimator} from './quota-estimator.mjs';
-const HASH=/^[a-f0-9]{64}$/,GUID=/^[a-f0-9-]{36}$/i;
+const GUID=/^[a-f0-9-]{36}$/i;
 const hash=value=>createHash('sha256').update(value).digest('hex');
-export const LOCAL_SCOPE=hash('ag-pulse:local-unauthenticated');
+export {LOCAL_SCOPE,CLI_SCOPE};
 const keys=['uncached','cacheRead','cacheWrite','output'];
 export function quotaModelFamily(value){
   const s=String(value||'');
   if(/(?:^|[^a-z])argon(?:$|[^a-z])/i.test(s))return 'gemini-argon';
-  if(/gemini|hydrogen|carbon|neon|orchestrator/i.test(s))return 'gemini';
+  if(/gemini|hydrogen|carbon|neon|helium|orchestrator/i.test(s))return 'gemini';
   if(/claude|sonnet|opus|haiku|anthropic|gpt|openai/i.test(s)||/(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/i.test(s)||/^3p(?:$|[-_])/i.test(s))return '3p';
   return null;
 }
@@ -159,20 +160,22 @@ export class UsageLedger{
     this.interactive=interactive;
     this.quotaEstimator=new QuotaEstimator(directory);
   }
-  _gate=Promise.resolve();_barrier=Promise.resolve();_writes=new Set();_files=new Map();usageWrites=new Map();revision=0;_cache=null;caches=new Map();diskSummaryPending=null;diskIndexPending=null;_diskSummaryRetry=null;diskSummaryRetries=new Map();jsonSummaryPending=new Map();_dirtySources=new Map();_indexQueue=Promise.resolve();
+  _gate=Promise.resolve();_barrier=Promise.resolve();_writes=new Set();_files=new Map();usageWrites=new Map();revision=0;_cache=null;caches=new Map();diskSummaryPending=null;diskIndexPending=null;_diskSummaryRetry=null;diskSummaryRetries=new Map();jsonSummaryPending=new Map();_dirtySources=new Map();_indexQueue=Promise.resolve();_cliAvailable=null;_cliPresenceRevision=-1;_cliPresencePending=null;_cliFileStamps=null;_cliExternalCheckAt=0;
   markSourceDirty(scope,filePath){
     this.revision++;
     this._dirtySources.set(scope+'/'+basename(filePath),this.revision);
+    if(scope===CLI_SCOPE){this._cliPresenceRevision=-1;this._cliExternalCheckAt=0;}
   }
   // Take the dirty set inside the shared queue. A preceding ownership lookup
   // may have synced the very same files while this summary was waiting.
-  queueIndex(operation,{revision=this.revision,scope='all',excludeLocal=false}={}){
+  queueIndex(operation,{revision=this.revision,scope='all',excludeLocal=false,excludeCli=false}={}){
     const run=async()=>{
       const pending=new Map();
       for(const [key,version] of this._dirtySources){
         if(version>revision)continue;
         if(scope!=='all'&&!key.startsWith(scope+'/'))continue;
         if(excludeLocal&&key.startsWith(LOCAL_SCOPE+'/'))continue;
+        if(excludeCli&&key.startsWith(CLI_SCOPE+'/'))continue;
         pending.set(key,version);
       }
       const value=await operation(pending.size?new Set(pending.keys()):null);
@@ -269,7 +272,7 @@ export class UsageLedger{
       return '';
     };
     try{
-      const own=await stamp(scope),local=scope===LOCAL_SCOPE?'':await stamp(LOCAL_SCOPE);
+      const own=await stamp(scope),local=isAuthBucket(scope)?await stamp(LOCAL_SCOPE):'';
       return own||local?own+'|'+local:null;
     }catch{return null;} // A missing cache hint must never block usage collection.
   }
@@ -442,7 +445,7 @@ export class UsageLedger{
             historicalBefore:Number.isFinite(historicalBefore)?historicalBefore:null,
           }:{}),
         };
-        const result=await this.diskJob(payload,{isCurrent,usesIndex});if(!result||isCurrent()!==true)return;
+        const result=await this.diskJob(payload,{isCurrent,usesIndex,indexOptions:{excludeCli:true}});if(!result||isCurrent()!==true)return;
         if(result.changed!==false){
           if(result.delta){
             const applied=await this.diskJob({action:'apply',scope,previous,staging},{isCurrent});
@@ -489,13 +492,19 @@ export class UsageLedger{
   startDiskSummary(scope,now,scanRevision,cacheKey,isCurrent,options={}){
     const retry=this.diskSummaryRetries.get(cacheKey);
     if(this.diskSummaryPending||retry&&retry.at>Date.now())return;
+    const includeCli=options.includeCli!==false;
+    const excludeCli=scope==='all'?!includeCli:isAuthBucket(scope);
     const staging=scope==='all'?join(this.directory,'.summary-all-'+randomUUID()+'.tmp'):join(this.directory,scope,'.summary-'+randomUUID()+'.tmp');
     this.diskSummaryPending=this.diskJob({
       action:'summary',scope,rootDirectory:this.directory,directory:scope==='all'?this.directory:join(this.directory,scope),
       buckets:options.buckets||null,quotaAccount:options.quotaAccount||null,quotaGroups:options.groupInfos||null,
-      quotaWindowSpecs:options.specs||null,localScope:LOCAL_SCOPE,staging,now,timeZone:this.timeZone,source:this.source
-    },{isCurrent,usesIndex:true,indexOptions:{revision:scanRevision,scope:scope===LOCAL_SCOPE?scope:'all'}}).then(raw=>{
+      quotaWindowSpecs:options.specs||null,localScope:LOCAL_SCOPE,cliScope:CLI_SCOPE,includeCli,staging,now,timeZone:this.timeZone,source:this.source
+    },{isCurrent,usesIndex:true,indexOptions:{revision:scanRevision,scope:(scope===LOCAL_SCOPE||scope===CLI_SCOPE)?scope:'all',excludeCli}}).then(raw=>{
       if(!raw||isCurrent()!==true)return null;this.diskSummaryError=false;
+      if(this.revision===scanRevision&&includeCli&&typeof raw.cliAvailable==='boolean'&&(scope==='all'||scope===CLI_SCOPE)){
+        this._cliAvailable=raw.cliAvailable;
+        this._cliPresenceRevision=scanRevision;
+      }
       const {quotaWindowCounts,...value}=raw;
       if(quotaWindowCounts)Object.defineProperty(value,'_quotaWindowCounts',{value:quotaWindowCounts,enumerable:false,configurable:true});
       if(options.specs?.length)Object.defineProperty(value,'_quotaWindowMeta',{value:quotaWindowMeta(options.specs),enumerable:false,configurable:true});
@@ -525,19 +534,88 @@ export class UsageLedger{
   async countAccounts(){
     const buckets=await this.listAccountBuckets();let count=0;
     for(const b of buckets){
-      if(b===LOCAL_SCOPE)continue;
+      if(!isAuthBucket(b))continue;
       try{const files=await readdir(join(this.directory,b));if(files.some(n=>/^[a-f0-9]{64}\.(json|sqlite)$/.test(n)))count++;}catch{}
     }
     return count;
   }
+  async refreshExternalCliChanges({force=false,minIntervalMs=1500}={}){
+    const now=Date.now();
+    if(!force&&this._cliFileStamps!==null&&now-this._cliExternalCheckAt<minIntervalMs)return false;
+    this._cliExternalCheckAt=now;
+    let names=[];
+    const dir=join(this.directory,CLI_SCOPE);
+    try{if((await lstat(dir)).isDirectory())names=await readdir(dir);}
+    catch(e){if(e.code!=='ENOENT'&&e.code!=='ENOTDIR')return false;}
+    const next=new Map();
+    let changed=false;
+    for(const name of names){
+      if(!/^[a-f0-9]{64}\.(json|sqlite)$/.test(name))continue;
+      const full=join(this.directory,CLI_SCOPE,name);
+      try{
+        const info=await lstat(full,{bigint:true});
+        if(info.isSymbolicLink()||!info.isFile())continue;
+        const sig=`${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.ino}`;
+        next.set(name,sig);
+        if(this._cliFileStamps&&this._cliFileStamps.get(name)!==sig&&!this._dirtySources.has(CLI_SCOPE+'/'+name)){
+          this.markSourceDirty(CLI_SCOPE,full);
+          changed=true;
+        }
+      }catch{}
+    }
+    if(this._cliFileStamps){
+      for(const oldName of this._cliFileStamps.keys()){
+        if(!next.has(oldName)){
+          this.revision++;
+          this._cliPresenceRevision=-1;
+          changed=true;
+        }
+      }
+    }
+    this._cliFileStamps=next;
+    return changed;
+  }
+  async checkCliPresence({isCurrent=()=>true,force=false}={}){
+    if(this._cliPresencePending)return this._cliPresencePending;
+    this._cliPresencePending=this.probeCliPresence(isCurrent,force).finally(()=>{this._cliPresencePending=null;});
+    return this._cliPresencePending;
+  }
+  async probeCliPresence(isCurrent,force){
+    await this.refreshExternalCliChanges({force});
+    if(!isCurrent())return this._cliAvailable===true;
+    if(this._cliFileStamps&&this._cliFileStamps.size===0){
+      this._cliAvailable=false;
+      this._cliPresenceRevision=this.revision;
+      return false;
+    }
+    if(!force&&this._cliAvailable!==null&&this._cliPresenceRevision===this.revision)return this._cliAvailable;
+    const probeRev=this.revision;
+    try{
+        const found=await this.queueIndex(dirtyFiles=>{
+          if(this.interactive)return this.runIndexJob({
+            action:'cli-presence',scope:CLI_SCOPE,rootDirectory:this.directory,timeZone:this.timeZone,
+            cliScope:CLI_SCOPE,dirtyFiles:dirtyFiles?[...dirtyFiles]:null,
+          },isCurrent);
+          return hasCliUsageInIndex({
+            directory:this.directory,cliScope:CLI_SCOPE,timeZone:this.timeZone,
+            readRecord:file=>this.readSummaryRecord(file),dirtyFiles,yieldEveryMs:8,busyTimeoutMs:250,
+          });
+        },{revision:probeRev,scope:CLI_SCOPE});
+      if(typeof found==='boolean'&&isCurrent()&&this.revision===probeRev){
+        this._cliAvailable=found;
+        this._cliPresenceRevision=probeRev;
+      }
+    }catch{}
+    return this._cliAvailable===true;
+  }
   async partitionRowsForScope(scope,rows,{mode='live',liveFloor=null,isCurrent=()=>true}={}){
-    if(!scope||!Array.isArray(rows)||!rows.length)return {accountRows:[],localRows:[]};
+    if(!scope||scope===CLI_SCOPE||!Array.isArray(rows)||!rows.length)return {accountRows:[],localRows:[]};
     let names=[];
     try{names=await readdir(this.directory);}catch(e){if(e.code!=='ENOENT')throw e;}
     if(isCurrent()!==true)return {accountRows:[],localRows:[]};
-    const hasAnyBucket=names.some(n=>HASH.test(n));
-    const hasAnyAuth=names.some(n=>HASH.test(n)&&n!==LOCAL_SCOPE);
-    const hasOtherBucket=names.some(n=>HASH.test(n)&&n!==scope);
+    const hasAnyBucket=names.some(n=>HASH.test(n)&&n!==CLI_SCOPE);
+    const hasAnyAuth=names.some(n=>isAuthBucket(n));
+    const hasOtherBucket=names.some(n=>HASH.test(n)&&n!==CLI_SCOPE&&n!==scope);
     const includeLocal=mode==='live'&&scope!==LOCAL_SCOPE;
     if(scope===LOCAL_SCOPE){
       if(!hasAnyAuth)return {accountRows:[],localRows:rows};
@@ -552,7 +630,7 @@ export class UsageLedger{
     }
     let ownership={ownAccount:new Set(),foreignAuth:new Set(),inLocal:new Set()};
     if(includeLocal?hasAnyBucket:hasAnyAuth){
-      const options={scope,localScope:LOCAL_SCOPE,includeLocal,requestIds:rows.map(r=>r.id),timeZone:this.timeZone};
+      const options={scope,localScope:LOCAL_SCOPE,cliScope:CLI_SCOPE,includeLocal,requestIds:rows.map(r=>r.id),timeZone:this.timeZone};
       ownership=await this.queueIndex(dirtyFiles=>{
         if(this.interactive)return this.runIndexJob({
           ...options,action:'ownership',rootDirectory:this.directory,dirtyFiles:dirtyFiles?[...dirtyFiles]:null,
@@ -561,7 +639,7 @@ export class UsageLedger{
           ...options,directory:this.directory,readRecord:file=>this.readSummaryRecord(file),dirtyFiles,
           yieldEveryMs:8,busyTimeoutMs:250,
         });
-      },{excludeLocal:!includeLocal});
+      },{excludeLocal:!includeLocal,excludeCli:true});
       if(!ownership||isCurrent()!==true)return {accountRows:[],localRows:[]};
     }
     const accountRows=[],localRows=[];
@@ -586,18 +664,21 @@ export class UsageLedger{
     const {accountRows,localRows}=await this.partitionRowsForScope(scope,rows,{mode:'live',liveFloor:null,isCurrent});
     return scope===LOCAL_SCOPE?localRows:accountRows;
   }
-  async summary(scope,now=Date.now(),{isCurrent=()=>true,groups=null,quotaAccount=null,preferCachedMaxAgeMs=0,maxWaitMs=0}={}){
+  async summary(scope,now=Date.now(),{isCurrent=()=>true,groups=null,quotaAccount=null,includeCli=true,preferCachedMaxAgeMs=0,maxWaitMs=0}={}){
     const allBuckets=scope==='all';
     if(!scope||(!allBuckets&&!HASH.test(scope)))return null;
-    const isAuthSingle=!allBuckets&&scope!==LOCAL_SCOPE;
+    const isCliSingle=!allBuckets&&scope===CLI_SCOPE;
+    const isAuthSingle=isAuthBucket(scope);
     const scanAllBuckets=allBuckets||isAuthSingle;
-    const {specs,groupInfos}=quotaAccount&&Array.isArray(groups)&&groups.length?buildQuotaWindowSpecs(groups):{specs:[],groupInfos:[]};
+    const excludeCli=allBuckets?!includeCli:isAuthSingle;
+    const cacheScope=allBuckets&&!includeCli?'all:desktop':scope;
+    const {specs,groupInfos}=!isCliSingle&&isAuthBucket(quotaAccount)&&Array.isArray(groups)&&groups.length?buildQuotaWindowSpecs(groups):{specs:[],groupInfos:[]};
     const deadline=this.interactive?performance.now()+maxWaitMs:0;
     const calibration=specs.length&&this.quotaEstimator&&!this.quotaEstimator.loaded?this.quotaEstimator.load():null;
     if(calibration&&!this.interactive)await calibration;
     const winSig=specs.length?'|'+quotaAccount+'|'+specs.map(s=>`${s.id}@${s.idle?'idle':s.resetMinute}`).join(','):'';
-    const today=dateKey(now,this.timeZone),cacheKey=scope+':'+today+winSig;
-    const cacheTag=scope+':'+today+'|'+(quotaAccount||'');
+    const today=dateKey(now,this.timeZone),cacheKey=cacheScope+':'+today+winSig;
+    const cacheTag=cacheScope+':'+today+'|'+(quotaAccount||'');
     const finalize=(rawValue,checkMeta=false,allowUpdate=true)=>{
       if(!specs.length)return rawValue;
       // A zero-wait poll may get counts before calibration loads. Avoid creating
@@ -607,8 +688,8 @@ export class UsageLedger{
     };
     const cached=this.caches.get(cacheKey);
     const fallbackCached=cached||this.findFallbackSummaryCache(cacheTag);
-    const unknown=()=>({accountKey:allBuckets?'all-local':scope,timeZone:this.timeZone,today,days:[],models:[],todayTokens:null,weekTokens:null,monthTokens:null,totalTokens:null,requests:null,unreadableFiles:0,source:this.source,summaryStale:true,...(allBuckets?{accountsCount:0}:(isAuthSingle?{unattributedRequests:0}:{})),...(specs.length?{quotaWindows:{}}:{}),});
-    const empty=()=>({accountKey:allBuckets?'all-local':scope,timeZone:this.timeZone,today,days:[],models:[],todayTokens:0,weekTokens:0,monthTokens:0,totalTokens:0,unknownTokens:0,unknownRequests:0,partialRequests:0,unreadableFiles:0,requests:0,firstDate:null,updatedAt:new Date(now).toISOString(),source:this.source,...(allBuckets?{accountsCount:0}:(isAuthSingle?{unattributedRequests:0}:{})),...(specs.length?{quotaWindows:{}}:{}),});
+    const unknown=()=>({accountKey:allBuckets?'all-local':(isCliSingle?'cli-local':scope),timeZone:this.timeZone,today,days:[],models:[],todayTokens:null,weekTokens:null,monthTokens:null,totalTokens:null,requests:null,unreadableFiles:0,source:this.source,summaryStale:true,...(allBuckets?{accountsCount:0}:(isAuthSingle?{unattributedRequests:0}:{})),...(specs.length?{quotaWindows:{}}:{}),});
+    const empty=()=>({accountKey:allBuckets?'all-local':(isCliSingle?'cli-local':scope),timeZone:this.timeZone,today,days:[],models:[],todayTokens:0,weekTokens:0,monthTokens:0,totalTokens:0,unknownTokens:0,unknownRequests:0,partialRequests:0,unreadableFiles:0,requests:0,firstDate:null,updatedAt:new Date(now).toISOString(),source:this.source,...(isCliSingle?{cliAvailable:false}:{}),...(allBuckets?{accountsCount:0}:(isAuthSingle?{unattributedRequests:0}:{})),...(specs.length?{quotaWindows:{}}:{}),});
     const writing=allBuckets?this.usageWrites.size>0:Boolean(this.usageWrites.get(scope));
     if(writing)return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:unknown();
     if(cached&&cached.revision===this.revision)return finalize(cached.value,false,true);
@@ -624,7 +705,8 @@ export class UsageLedger{
     if(!this.interactive){
       const discovered=scanAllBuckets?await this.listAccountBuckets():[scope];
       if(!isCurrent())return null;
-      bucketNames=scanAllBuckets?(allBuckets?discovered:[...new Set([scope,...discovered])]):[scope];
+      const filtered=excludeCli?discovered.filter(b=>b!==CLI_SCOPE):discovered;
+      bucketNames=scanAllBuckets?(allBuckets?filtered:[...new Set([scope,...filtered])]):[scope];
       let targetHasFiles=false,localHasFiles=false,totalFiles=0;
       for(const b of bucketNames){
         let files=[];try{files=await readdir(join(this.directory,b));}catch(e){if(e.code!=='ENOENT')throw e;}
@@ -640,7 +722,10 @@ export class UsageLedger{
         bucketEntries.push({dir:b,files});
       }
       if(!allBuckets&&!targetHasFiles){
-        if(!localHasFiles)return empty();
+        if(isCliSingle||!localHasFiles){
+          if(isCliSingle){this._cliAvailable=false;this._cliPresenceRevision=scanRevision;}
+          return empty();
+        }
         if(this.diskSummaryPending||this.diskIndexPending||this.usageWrites.size>0){
           return fallbackCached?{...finalize(fallbackCached.value,!cached,false),summaryStale:true}:{...empty(),summaryStale:true};
         }
@@ -654,7 +739,7 @@ export class UsageLedger{
     if(offload){
       if(!isCurrent())return null;
       const pending=this.startDiskSummary(scope,now,scanRevision,cacheKey,isCurrent,{
-        buckets:scanAllBuckets?bucketNames:null,quotaAccount,groupInfos,specs,cacheTag,
+        buckets:scanAllBuckets?bucketNames:null,quotaAccount:isCliSingle?null:quotaAccount,groupInfos,specs,cacheTag,includeCli,
       });
       const waitMs=this.interactive?deadline-performance.now():maxWaitMs;
       if(waitMs>0&&pending){
@@ -686,7 +771,9 @@ export class UsageLedger{
           timeZone:this.timeZone,
           source:this.source,
           localScope:LOCAL_SCOPE,
-          quotaAccount,
+          cliScope:CLI_SCOPE,
+          includeCli,
+          quotaAccount:isCliSingle?null:quotaAccount,
           quotaGroups:groupInfos,
           quotaWindowSpecs:specs,
           classifyQuotaGroupId,
@@ -694,7 +781,11 @@ export class UsageLedger{
           dirtyFiles,
           yieldEveryMs:8,
           busyTimeoutMs:250,
-        }),{revision:scanRevision,scope:scanAllBuckets?'all':scope});
+        }),{revision:scanRevision,scope:scanAllBuckets?'all':scope,excludeCli});
+        if(this.revision===scanRevision&&includeCli&&typeof raw.cliAvailable==='boolean'&&(allBuckets||isCliSingle)){
+          this._cliAvailable=raw.cliAvailable;
+          this._cliPresenceRevision=scanRevision;
+        }
         const {quotaWindowCounts,...value}=raw;
         if(specs.length){
           Object.defineProperty(value,'_quotaWindowCounts',{value:quotaWindowCounts||{},enumerable:false,configurable:true});
@@ -740,10 +831,10 @@ export class UsageLedger{
 export function weekStart(date){const d=new Date(date+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10);}
 
 export class DesktopUsage{
-  constructor(store,ledger=new UsageLedger(),{host=null,discoverLocal=null,owns=()=>true,disposeLedger=true,now=Date.now,sliceMs=1500,continueDelay=1200,itemDelay=undefined,
+  constructor(store,ledger=new UsageLedger(),{host=null,discoverLocal=null,cliCollector=null,includeCli=false,owns=()=>true,disposeLedger=true,now=Date.now,sliceMs=1500,continueDelay=1200,itemDelay=undefined,
     maxCandidates=20,maxCandidatesPerSlice=8,maxPassMs=15000,maxMapEntries=4096,localScanMs=30000,memorySoftLimitBytes=128*1024*1024,liveAttributionGraceMs=null,
     liveMaxConversations=16,liveMaxRows=8192,liveMaxBytes=4*1024*1024,liveMaxGroups=128,liveMaxRecoveryGuards=16,liveMaxRecoveries=256,liveRetryMs=1000,livePollMs=1000,liveRecoveryPollMs=1000,liveBackgroundPollMs=1000,liveBackgroundRetryMs=60000}={}){
-    this.store=store;this.ledger=ledger;this.disposeLedger=disposeLedger!==false;this.fingerprints=new Map();this.host=host;this.owns=()=>owns()===true;this.now=now;
+    this.store=store;this.ledger=ledger;this.disposeLedger=disposeLedger!==false;this.cliCollector=cliCollector;this.includeCli=includeCli===true;this.fingerprints=new Map();this.host=host;this.owns=()=>owns()===true;this.now=now;
     this.discoverLocal=discoverLocal||(()=>host?discoverLocalConversations({host}):Promise.resolve({conversations:[],errors:0}));
     this.customDiscover=Boolean(discoverLocal);this.localScanMs=localScanMs;this.localScanAt=-Infinity;this.localScanResult=null;this.memorySoftLimitBytes=memorySoftLimitBytes;
     this.liveAttributionGraceMs=Number.isFinite(liveAttributionGraceMs)&&liveAttributionGraceMs>=0?liveAttributionGraceMs:null;this.liveAttributionFloor=null;this.lastAttributedScope=null;
@@ -791,7 +882,7 @@ export class DesktopUsage{
     if(localRows.length)await this.ledger.ingestRows(LOCAL_SCOPE,id,localRows,{isCurrent});
   }
   isLiveActive(scope,id){
-    if(!scope||scope===LOCAL_SCOPE||!id)return false;
+    if(!isAuthBucket(scope)||!id)return false;
     const cid=String(id).toLowerCase(),key=scope+':'+cid;
     if(this.liveStates.has(key)||this.liveRecoveries.has(key))return true;
     const tasks=this.store.delegated?.tasks;
@@ -1238,34 +1329,83 @@ export class DesktopUsage{
     const confirmed=[...this.passFailures].filter(id=>(journal[hash(id)]?.failures||this.readFailures.get(id)?.failures||0)>=2).length;
     return {current,missing:missing+this.passFailures.size,confirmed,retrying:missing+this.passFailures.size-confirmed,more,partial};
   }
-  async snapshot({sync=true,scope=undefined,groups=null,maxWaitMs=0}={}){
+  async snapshot({sync=true,usageOpen=false,scope=undefined,groups=null,maxWaitMs=0}={}){
+    const includeCli=this.includeCli;
+    const deadline=performance.now()+maxWaitMs;
+    const remainingWait=()=>this.ledger.interactive&&includeCli?Math.max(0,deadline-performance.now()):maxWaitMs;
     this.refreshLiveScope();
     const identity=this.store.identity,writeScope=this.writeScope(),epoch=this.store.epoch;
-    const requestedScope=scope===undefined?(identity?'account':'local'):(scope==='account'?'account':'local');
+    const requestedScope=scope===undefined?(identity?'account':'local'):(['local','account','cli'].includes(scope)?scope:'local');
     if(this.scope!==writeScope||this.scopeEpoch!==epoch){this.lastSync=0;this.status='waiting';this.missingConversations=0;this.confirmedMissingConversations=0;this.retryingConversations=0;if(this.pending)this.forceQueued=true;}
     if(sync&&this.now()-this.lastSync>60000&&!this.continuation)void this.sync();
     const current=()=>!this.disposed&&this.owns()&&writeScope===this.writeScope()&&epoch===this.store.epoch;
-    const syncing=this.syncing||!!this.continuation||!!this.ledger.diskSummaryPending||!!this.ledger.diskWrites||this.ledger.jsonSummaryPending.size>0;
-    const backfillActive=this.syncing||Boolean(this.continuation);
-    if(requestedScope==='account'&&!identity){
+    if(includeCli){
+      if(sync)void this.cliCollector?.sync?.();
+      else if(usageOpen)void this.cliCollector?.pollHot?.();
+      if(typeof this.ledger.checkCliPresence==='function'){
+        const needProbe=this.ledger._cliAvailable===null||this.ledger._cliPresenceRevision!==this.ledger.revision||sync||usageOpen;
+        if(needProbe){
+          const probe=this.ledger.checkCliPresence({isCurrent:current,force:sync===true}).catch(()=>{});
+          if(!this.ledger.interactive)await probe;
+          else if(maxWaitMs>0){
+            let timer;
+            try{await Promise.race([probe,new Promise(resolve=>{timer=setTimeout(resolve,remainingWait());timer.unref?.();})]);}
+            finally{clearTimeout(timer);}
+          }
+        }
+        if(!current())return null;
+      }
+    }
+    const cliAvailable=includeCli&&this.ledger._cliAvailable===true;
+    const effectiveScope=requestedScope==='cli'&&!cliAvailable?'local':requestedScope;
+    const cliSyncing=Boolean(includeCli&&this.cliCollector?.syncing);
+    const desktopSyncing=this.syncing||!!this.continuation||!!this.ledger.diskSummaryPending||!!this.ledger.diskWrites||this.ledger.jsonSummaryPending.size>0;
+    const syncing=effectiveScope==='cli'?cliSyncing||!!this.ledger.diskSummaryPending||!!this.ledger.diskWrites||this.ledger.jsonSummaryPending.size>0:desktopSyncing||(effectiveScope==='local'&&cliSyncing);
+    const backfillActive=this.syncing||Boolean(this.continuation)||cliSyncing;
+    if(effectiveScope==='account'&&!identity){
       const today=dateKey(Date.now(),this.ledger.timeZone),accountsCount=await this.ledger.countAccounts();
       if(!current())return null;
-      return {accountKey:null,activeAccountKey:null,scope:'account',accountAvailable:false,accountsCount,timeZone:this.ledger.timeZone,today,days:[],models:[],todayTokens:0,weekTokens:0,monthTokens:0,totalTokens:0,unknownTokens:0,unknownRequests:0,partialRequests:0,unreadableFiles:0,requests:0,firstDate:null,updatedAt:new Date().toISOString(),source:this.ledger.source,quotaWindows:{},syncing,status:syncing?'syncing':this.status,missingConversations:this.missingConversations,confirmedMissingConversations:this.confirmedMissingConversations,retryingConversations:this.retryingConversations,persistenceError:this.store.usagePersistenceError===true||this.ledger.diskSummaryError===true};
+      return {accountKey:null,activeAccountKey:null,scope:'account',requestedScope,cliAvailable,accountAvailable:false,accountsCount,timeZone:this.ledger.timeZone,today,days:[],models:[],todayTokens:0,weekTokens:0,monthTokens:0,totalTokens:0,unknownTokens:0,unknownRequests:0,partialRequests:0,unreadableFiles:0,requests:0,firstDate:null,updatedAt:new Date().toISOString(),source:this.ledger.source,quotaWindows:{},syncing,status:syncing?'syncing':this.status,missingConversations:this.missingConversations,confirmedMissingConversations:this.confirmedMissingConversations,retryingConversations:this.retryingConversations,persistenceError:this.store.usagePersistenceError===true||this.ledger.diskSummaryError===true};
     }
-    const ledgerTarget=requestedScope==='account'?identity:'all';
-    const value=await this.ledger.summary(ledgerTarget,Date.now(),{isCurrent:current,groups:identity?groups:null,quotaAccount:identity,preferCachedMaxAgeMs:backfillActive?5000:0,maxWaitMs});if(!current())return null;
-    if(scope!==undefined&&!syncing&&!value?.summaryStale&&identity&&!this.ledger.diskSummaryPending&&!this.ledger.jsonSummaryPending.size&&!this.ledger.usageWrites.size){
-      const otherScope=requestedScope==='local'?identity:'all';
-      const prefix=otherScope+':'+value.today;
-      if(![...this.ledger.caches.keys()].some(k=>k.startsWith(prefix)))void this.ledger.summary(otherScope,Date.now(),{isCurrent:current,groups,quotaAccount:identity,maxWaitMs:350}).catch(()=>{});
+    const ledgerTarget=effectiveScope==='account'?identity:(effectiveScope==='cli'?CLI_SCOPE:'all');
+    const wantQuota=effectiveScope!=='cli'&&Boolean(identity);
+    const value=await this.ledger.summary(ledgerTarget,Date.now(),{isCurrent:current,groups:wantQuota?groups:null,quotaAccount:wantQuota?identity:null,includeCli,preferCachedMaxAgeMs:backfillActive?5000:0,maxWaitMs:remainingWait()});if(!current())return null;
+    let accountQuotaWindows={};
+    if(effectiveScope==='cli'&&identity&&groups?.length){
+      const account=await this.ledger.summary(identity,Date.now(),{isCurrent:current,groups,quotaAccount:identity,includeCli:false,maxWaitMs:remainingWait()});
+      if(!current())return null;
+      accountQuotaWindows=account?.quotaWindows??{};
+    }
+    if(scope!==undefined&&effectiveScope!=='cli'&&!syncing&&!value?.summaryStale&&identity&&!this.ledger.diskSummaryPending&&!this.ledger.jsonSummaryPending.size&&!this.ledger.usageWrites.size){
+      const otherScope=effectiveScope==='local'?identity:'all';
+      const prefix=(otherScope==='all'&&!includeCli?'all:desktop':otherScope)+':'+value.today;
+      if(![...this.ledger.caches.keys()].some(k=>k.startsWith(prefix)))void this.ledger.summary(otherScope,Date.now(),{isCurrent:current,groups,quotaAccount:identity,includeCli,maxWaitMs:350}).catch(()=>{});
     }
     const stillSyncing=syncing||value?.summaryStale===true;
-    return {...value,scope:requestedScope,accountKey:requestedScope==='local'?'all-local':identity,activeAccountKey:identity||null,accountAvailable:Boolean(identity),syncing:stillSyncing,status:stillSyncing?'syncing':this.status,missingConversations:this.missingConversations,confirmedMissingConversations:this.confirmedMissingConversations,retryingConversations:this.retryingConversations,persistenceError:this.store.usagePersistenceError===true||this.ledger.diskSummaryError===true};
+    const effectiveCliAvailable=includeCli&&(effectiveScope==='cli'||this.ledger._cliAvailable===true);
+    const accountKey=effectiveScope==='local'?'all-local':(effectiveScope==='cli'?'cli-local':identity);
+    return {
+      ...value,
+      scope:effectiveScope,
+      requestedScope,
+      cliAvailable:effectiveCliAvailable,
+      accountKey,
+      activeAccountKey:identity||null,
+      accountAvailable:Boolean(identity),
+      ...(effectiveScope==='cli'?{quotaWindows:{},accountQuotaWindows}:{}),
+      syncing:stillSyncing,
+      status:effectiveScope==='cli'?(stillSyncing?'syncing':(this.cliCollector?.status||'ready')):(stillSyncing?'syncing':this.status),
+      missingConversations:effectiveScope==='cli'?(this.cliCollector?.missingConversations||0):this.missingConversations,
+      confirmedMissingConversations:effectiveScope==='cli'?0:this.confirmedMissingConversations,
+      retryingConversations:effectiveScope==='cli'?0:this.retryingConversations,
+      persistenceError:effectiveScope==='cli'?this.ledger.diskSummaryError===true:(this.store.usagePersistenceError===true||this.ledger.diskSummaryError===true),
+    };
   }
   dispose(){
     this.disposed=true;this.forceQueued=false;clearTimeout(this.continuation);this.continuation=null;
     clearTimeout(this.liveRecoveryTimer);this.liveRecoveryTimer=null;this.refreshLiveScope();
     this.fullRemaining.clear();this.fullJournal=null;
+    this.cliCollector?.dispose?.();
     if(this.disposeLedger){
       this.ledger?.dispose?.();
       this.ledger?.quotaEstimator?.dispose();

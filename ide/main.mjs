@@ -110,7 +110,7 @@ const snapshot=async(input,targetContext=null)=>{
       try{if(await activeStore.refreshIdentity({force:true}))await activeStore.refreshQuota(false);}
       catch{try{await discoverAndRefresh();}catch{}}
     }
-    const requestedScope=(input.usageScope==='local'||input.usageScope==='account')?input.usageScope:(prefs?.usageScope||'account');
+    const requestedScope=(input.usageScope==='local'||input.usageScope==='account'||input.usageScope==='cli')?input.usageScope:(prefs?.usageScope||'account');
     return {connection:activeStore.quota?'live':'stale',speed:null,groups:activeStore.quota||[],usage:await activeUsage.snapshot({sync:false,scope:requestedScope,groups:activeStore.quota,maxWaitMs:350}),enabled:true,preferences:prefs,theme};
   }
   let value;

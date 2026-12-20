@@ -140,9 +140,11 @@ test('rapid renderer toggles serialize writes; failed save is visible and can be
 
 test('usageScope persists independently, defaults cleanly and validates choices',async t=>{
   const {file,store}=await fixture(t);
-  const language=create(null);assert.equal(language.normalizeUsageScope(undefined),'account');assert.equal(language.normalizeUsageScope('local'),'local');assert.equal(language.normalizeUsageScope('account'),'account');assert.equal(language.normalizeUsageScope('bad'),'account');
+  const language=create(null);assert.equal(language.normalizeUsageScope(undefined),'account');assert.equal(language.normalizeUsageScope('local'),'local');assert.equal(language.normalizeUsageScope('account'),'account');assert.equal(language.normalizeUsageScope('cli'),'cli');assert.equal(language.normalizeUsageScope('bad'),'account');
+  await store.set({usageScope:'cli'});
+  let saved=await new PreferencesStore({file}).get();assert.equal(saved.usageScope,'cli');
   await store.set({usageScope:'local'});
-  let saved=await new PreferencesStore({file}).get();assert.equal(saved.usageScope,'local');assert.equal(saved.language,null);
+  saved=await new PreferencesStore({file}).get();assert.equal(saved.usageScope,'local');assert.equal(saved.language,null);
   await store.set({language:'zh-CN'});await store.set({usageScope:'account'});
   saved=await new PreferencesStore({file}).get();assert.equal(saved.usageScope,'account');assert.equal(saved.language,'zh-CN');
   for(const bad of [{usageScope:'all'},{usageScope:null},{usageScope:''},{usageScope:'local',extra:'x'}])await assert.rejects(store.set(bad));

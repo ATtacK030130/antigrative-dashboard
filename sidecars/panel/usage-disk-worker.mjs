@@ -6,7 +6,8 @@ import {lstat,stat} from 'node:fs/promises';
 import {dirname,toNamespacedPath} from 'node:path';
 import {TrajectoryJson} from './trajectory-json.mjs';
 import {classifyQuotaGroupId} from './usage.mjs';
-import {classifyRequestOwnership,syncAndSummarizeIndex,syncOwnershipIndex} from './usage-index.mjs';
+import {CLI_SCOPE} from './usage-scopes.mjs';
+import {classifyRequestOwnership,hasCliUsageInIndex,syncAndSummarizeIndex,syncOwnershipIndex} from './usage-index.mjs';
 const keys=['uncached','cacheRead','cacheWrite','output'],HASH=/^[a-f0-9]{64}$/;
 const rowTotal=r=>keys.reduce((n,k)=>n+(r[k]??0),0);
 const valid=r=>r&&HASH.test(r.id)&&typeof r.model==='string'&&r.model.length<=120&&(r.at===null||Number.isSafeInteger(r.at)&&r.at>=0)&&keys.every(k=>r[k]===null||Number.isSafeInteger(r[k])&&r[k]>=0);
@@ -98,12 +99,13 @@ async function merge(){
    };
   let addedFromJob=0,hasHistoricalLocal=false;
   const isOwn=indexDb?indexDb.prepare('SELECT 1 FROM source_rows WHERE account = ? AND request_id = ? LIMIT 1'):null;
-  const isOtherAuth=indexDb?indexDb.prepare('SELECT 1 FROM source_rows WHERE account != ? AND account != ? AND request_id = ? LIMIT 1'):null;
+  const isOtherAuth=indexDb?indexDb.prepare('SELECT 1 FROM source_rows WHERE account != ? AND account != ? AND account != ? AND request_id = ? LIMIT 1'):null;
   const isLocal=indexDb&&workerData.localScope?indexDb.prepare('SELECT MAX(total) AS total, MAX(CASE WHEN at IS NOT NULL THEN 1 ELSE 0 END) AS has_at FROM source_rows WHERE account = ? AND request_id = ?'):null;
+  const cliScope=workerData.cliScope||CLI_SCOPE;
   const acceptJobRow=row=>{
    if(!workerData.filterForeign){mergeRow(row);addedFromJob++;return;}
    const localScope=workerData.localScope||'';
-   if(isOtherAuth?.get(workerData.scope,localScope,row.id))return;
+   if(isOtherAuth?.get(workerData.scope,localScope,cliScope,row.id))return;
    if(localScope&&workerData.scope===localScope){
     if(Number.isFinite(workerData.historicalBefore)){
      const localInfo=isLocal?.get(localScope,row.id);
@@ -137,9 +139,14 @@ async function queryIndex(job){
     scope:job.scope,
     timeZone:job.timeZone,
     localScope:job.localScope,
+    cliScope:job.cliScope||CLI_SCOPE,
+    includeCli:job.includeCli!==false,
     dirtyFiles:job.dirtyFiles?.length?new Set(job.dirtyFiles):null,
     onCheck:check,
   };
+  if(job.action==='cli-presence'){
+    return hasCliUsageInIndex(options);
+  }
   if(job.action==='ownership'){
     return classifyRequestOwnership({...options,includeLocal:job.includeLocal,requestIds:job.requestIds});
   }

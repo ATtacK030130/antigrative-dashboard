@@ -489,6 +489,7 @@ module.exports = function installAgPulseInlineWidget() {
   let chosen=null,group=null,autoGroupId=null,lastModelSig=null,quotaSigCache=null,quotaObservedAt=0;
   let lastQuotaUsageAccount=null;const lastQuotaWindowUsage=new Map();
   let refreshRequest=null,manualRequest=null,hoverQuotaRequest=null,lastQuotaHoverAt=0,requestEpoch=0,scopeRequestEpoch=0;
+  const scopeMatchesUsage=u=>!u?.scope||u.scope===usageScope.scope||u.requestedScope===usageScope.scope;
   let composer=null,usageDashboard=null,contextInspector=null,updateMenu=null,barEditOpen=false;
   let densityFrame=null,densityMotion=null,densityProbe=null;
   let isPrimary=false,parked=false,parkedKind=null,instDisposed=false;
@@ -1379,7 +1380,7 @@ module.exports = function installAgPulseInlineWidget() {
       usageDashboard=window.__agPulseUsageFactory({root,language,setMarkup,hostLabel:surface?.usageHostLabel||'Antigravity',guideDismissed:usageGuideDismissed,onDismissGuide:async()=>{const saved=await window.agPulseHost.setPreferences({usageGuideDismissed:true});if(saved?.usageGuideDismissed!==true)throw Error('Usage guide could not be saved');syncGuide(saved);},onLanguage:next=>preferences.choose(next),onRefresh:()=>refreshManually(true),onScope:async next=>{
         const ticket=++scopeRequestEpoch,save=usageScope.choose(next);
         try{
-          const result=await window.agPulseHost.getMetrics({conversationId:null,force:false,usageOnly:true,usageScope:next});
+          const result=await window.agPulseHost.getMetrics({conversationId:null,force:false,usageOnly:true,usageScope:next,...(usageDashboard?.isOpen?{usageOpen:true}:{})});
           if(!disposed&&!instDisposed&&ticket===scopeRequestEpoch&&result?.usage){
             if(data)data={...data,usage:result.usage};
             text('usage-today',compact(result.usage.todayTokens));text('usage-today-unit',tokUnit(result.usage.todayTokens));
@@ -1389,7 +1390,7 @@ module.exports = function installAgPulseInlineWidget() {
         }finally{await save;}
       }});
       root.getElementById('usage-dashboard')?.addEventListener('close',scheduleLayout);
-      $('open-usage').addEventListener('click',()=>{const trigger=root.querySelector('[data-card=cache]'),conversation=conversationId(),model=currentComposerModel();for(const other of instances)other.hide();usageDashboard.open(data?.usage,trigger);void window.agPulseHost.getMetrics({conversationId:conversation,force:true,usageSync:true,...(model?{composerModel:model}:{})}).then(result=>{if(!disposed&&!instDisposed&&result?.usage&&(!result.usage.scope||result.usage.scope===usageScope.scope)){if(data)data={...data,usage:result.usage};usageDashboard.update(result.usage);}}).catch(()=>{});});
+      $('open-usage').addEventListener('click',()=>{const trigger=root.querySelector('[data-card=cache]'),conversation=conversationId(),model=currentComposerModel();for(const other of instances)other.hide();usageDashboard.open(data?.usage,trigger);void window.agPulseHost.getMetrics({conversationId:conversation,force:true,usageSync:true,usageOpen:true,...(model?{composerModel:model}:{})}).then(result=>{if(!disposed&&!instDisposed&&result?.usage&&scopeMatchesUsage(result.usage)){if(data)data={...data,usage:result.usage};usageDashboard.update(result.usage);}}).catch(()=>{});});
     }
     lastConversation=conversationId();
     if(!lastConversation){hydrated=true;seenEmptySession=true;}
@@ -1676,11 +1677,12 @@ module.exports = function installAgPulseInlineWidget() {
         const winKey=group?.id?`${group.id}:${window}`:null;
         const resetMs=typeof b?.resetAt==='string'?Date.parse(b.resetAt):NaN;
         const resetMinute=Number.isFinite(resetMs)?Math.round(resetMs/60000):null;
-        const rawWinUsage=winKey&&!b?.disabled&&b?.available?data.usage?.quotaWindows?.[winKey]:null;
+        const quotaWins=data.usage?.accountQuotaWindows??(data.usage?.scope==='cli'?null:data.usage?.quotaWindows);
+        const rawWinUsage=winKey&&!b?.disabled&&b?.available?quotaWins?.[winKey]:null;
         let winUsage=rawWinUsage&&typeof rawWinUsage.observedTokens==='number'&&rawWinUsage.observedTokens>0?rawWinUsage:null;
         if(winKey&&winUsage){
           lastQuotaWindowUsage.set(winKey,{resetMinute,usage:winUsage});
-        }else if(winKey&&!b?.disabled&&b?.available&&(data.usage?.summaryStale===true||!data.usage)&&resetMinute!==null){
+        }else if(winKey&&!b?.disabled&&b?.available&&(data.usage?.summaryStale===true||!quotaWins)&&resetMinute!==null){
           const prev=lastQuotaWindowUsage.get(winKey);
           if(prev&&prev.resetMinute!==null&&Math.abs(prev.resetMinute-resetMinute)<=2){
             const usedFrac=typeof remaining==='number'?Math.max(0,Math.min(1,1-remaining)):null;
@@ -1820,8 +1822,8 @@ module.exports = function installAgPulseInlineWidget() {
     pending=true;lastFetch=Date.now();
     refreshRequest=(async()=>{
       const composerModel=currentComposerModel();
-      const modalOpen=Boolean(contextInspector?.isOpen);
-      try{const result=await window.agPulseHost.getMetrics({conversationId:conversation,force,...(quotaRefresh?{quotaRefresh:true}:{}),...(modalOpen?{includeComposition:true}:{}),...(composerModel?{composerModel}:{}),...(syncUsage?{usageSync:true}:{})});if(!current())return;if(force||quotaRefresh)lastQuotaHoverAt=Date.now();node.style.visibility=result.enabled===false?'hidden':'';if(result.enabled===false){hide();return;}if(result.transient&&data&&(hydrated||data.speed||data.groups?.length)){data={...data,connection:'stale',error:null};render();return;}if(!conversation||result.speed&&result.speed.conversationId!==conversation)result.speed=null;if(result.usage?.scope&&data?.usage?.scope===usageScope.scope&&result.usage.scope!==usageScope.scope&&(data.usage.activeAccountKey??null)===(result.usage.activeAccountKey??null))result.usage=data.usage;data=result;if(!result.transient)hydrated=true;if(result.preferences){syncGuide(result.preferences);preferences.sync(result.preferences);guideReady=!preferences.error;}if(Object.hasOwn(result,'theme'))themeController?.setHostTheme(result.theme);render();}
+      const modalOpen=Boolean(contextInspector?.isOpen),usageModalOpen=Boolean(usageDashboard?.isOpen),scopeEpoch=scopeRequestEpoch;
+      try{const result=await window.agPulseHost.getMetrics({conversationId:conversation,force,...(quotaRefresh?{quotaRefresh:true}:{}),...(modalOpen?{includeComposition:true}:{}),...(composerModel?{composerModel}:{}),...(syncUsage?{usageSync:true}:{}),...(usageModalOpen?{usageOpen:true}:{})});if(!current())return;if(force||quotaRefresh)lastQuotaHoverAt=Date.now();node.style.visibility=result.enabled===false?'hidden':'';if(result.enabled===false){hide();return;}if(result.transient&&data&&(hydrated||data.speed||data.groups?.length)){data={...data,connection:'stale',error:null};render();return;}if(!conversation||result.speed&&result.speed.conversationId!==conversation)result.speed=null;if(data?.usage&&!scopeMatchesUsage(result.usage)&&(scopeEpoch!==scopeRequestEpoch||(data.usage.scope===usageScope.scope&&(data.usage.activeAccountKey??null)===(result.usage.activeAccountKey??null))))result.usage=data.usage;data=result;if(!result.transient)hydrated=true;if(result.preferences){syncGuide(result.preferences);preferences.sync(result.preferences);guideReady=!preferences.error;}if(Object.hasOwn(result,'theme'))themeController?.setHostTheme(result.theme);render();}
       catch{if(current()&&data){data={...data,connection:'stale',error:null};render();}}
       finally{if(epoch===requestEpoch){pending=false;refreshRequest=null;}}
     })();

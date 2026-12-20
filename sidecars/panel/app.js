@@ -99,6 +99,7 @@ if(typeof createUsageDashboard==='function'&&typeof createPricing==='function'){
       const ticket=++scopeRequestEpoch,save=usageScope.choose(next);
       try{
         const params=new URLSearchParams({usageOnly:'1',usageScope:next});
+        if(usageDashboard?.isOpen)params.set('usageOpen','1');
         const transport=host?.fetch?host.fetch.bind(host):fetch;
         const response=await transport(`/api/metrics?${params}`,{cache:'no-store'});
         if(!response.ok)throw new Error(t('panelUnavailable'));
@@ -198,11 +199,12 @@ function renderQuota(window, prefix, now = Date.now() + serverOffset) {
     const winKey = group?.id ? `${group.id}:${window}` : null;
     const resetMs = typeof bucket?.resetAt === 'string' ? Date.parse(bucket.resetAt) : NaN;
     const resetMinute = Number.isFinite(resetMs) ? Math.round(resetMs / 60000) : null;
-    const rawWinUsage = winKey && !bucket?.disabled && bucket?.available ? snapshot?.usage?.quotaWindows?.[winKey] : null;
+    const quotaWins = snapshot?.usage?.accountQuotaWindows ?? (snapshot?.usage?.scope === 'cli' ? null : snapshot?.usage?.quotaWindows);
+    const rawWinUsage = winKey && !bucket?.disabled && bucket?.available ? quotaWins?.[winKey] : null;
     let winUsage = rawWinUsage && typeof rawWinUsage.observedTokens === 'number' && rawWinUsage.observedTokens > 0 ? rawWinUsage : null;
     if (winKey && winUsage) {
       lastQuotaWindowUsage.set(winKey, { resetMinute, usage: winUsage });
-    } else if (winKey && !bucket?.disabled && bucket?.available && (snapshot?.usage?.summaryStale === true || !snapshot?.usage) && resetMinute !== null) {
+    } else if (winKey && !bucket?.disabled && bucket?.available && (snapshot?.usage?.summaryStale === true || !quotaWins) && resetMinute !== null) {
       const prev = lastQuotaWindowUsage.get(winKey);
       if (prev && prev.resetMinute !== null && Math.abs(prev.resetMinute - resetMinute) <= 2) {
         const usedFrac = typeof remaining === 'number' ? Math.max(0, Math.min(1, 1 - remaining)) : null;
@@ -924,12 +926,14 @@ function refresh(force = false, { includeComposition = false, usageSync = false 
     if (force) params.set('force','1');
     if (includeComposition) params.set('includeComposition','1');
     if (usageSync) params.set('usageSync','1');
+    if (usageDashboard?.isOpen) params.set('usageOpen','1');
     const transport = host?.fetch ? host.fetch.bind(host) : fetch;
     const response = await transport(`/api/metrics?${params}`,{cache:'no-store'});
     if (!response.ok) throw new Error(t('panelUnavailable'));
     const value = await response.json();
     if (!['live','stale','offline'].includes(value.connection)) throw new Error(t('invalidData'));
-    if (scopeEpoch !== scopeRequestEpoch && snapshot?.usage && value.usage?.scope && value.usage.scope !== usageScope.scope) value.usage = snapshot.usage;
+    const scopeMatches = u => !u?.scope || u.scope === usageScope.scope || u.requestedScope === usageScope.scope;
+    if (scopeEpoch !== scopeRequestEpoch && snapshot?.usage && !scopeMatches(value.usage)) value.usage = snapshot.usage;
     snapshot = value;
     if(Object.hasOwn(value,'theme'))themeController.setHostTheme(value.theme);
     if(value.preferences){preferences.sync(value.preferences);speedStyle.sync(value.preferences);cacheRateMode.sync(value.preferences);usageScope.sync(value.preferences);syncPrefFlags(value.preferences);}

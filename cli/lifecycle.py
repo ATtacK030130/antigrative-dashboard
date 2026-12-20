@@ -15,7 +15,7 @@ HOOK_NAME = 'antigrative-dashboard-usage'
 LANGUAGES = ('en', 'zh-CN', 'zh-TW')
 RUNTIME_FILES = ('cli/common.mjs', 'cli/hook.mjs', 'cli/ledger.mjs', 'cli/metrics.mjs', 'cli/render.mjs',
                  'cli/report.mjs', 'cli/samples.mjs', 'cli/statusline.mjs', 'cli/usage.mjs',
-                 'compat/platform.mjs', 'compat/preferences.mjs')
+                 'compat/platform.mjs', 'compat/preferences.mjs', 'compat/pricing.cjs')
 # A .cmd path agy can pass to `cmd /c` unquoted: no spaces or CMD metacharacters.
 SAFE_CMD_PATH = re.compile(r'^[A-Za-z]:\\[^\s"%!^&|<>()]*$')
 

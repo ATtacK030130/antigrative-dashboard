@@ -22,7 +22,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     .tabs-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;border-bottom:1px solid var(--pulse-separator);margin:10px 0 0}.tabs{display:flex;gap:22px;border-bottom:0;margin:0}.tabs button{border:0;border-radius:0;background:transparent;color:var(--pulse-muted);padding:0 2px 10px;position:relative;font-size:13px}.tabs button[aria-selected=true]{color:var(--pulse-foreground);font-weight:600}.tabs button[aria-selected=true]:after{content:'';position:absolute;height:2px;background:var(--pulse-accent);bottom:-1px;left:0;right:0}
     .totals{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-bottom:1px solid var(--pulse-separator);padding:11px 0;margin-bottom:14px}.metric{padding:0 12px;min-width:0}.metric:first-child{padding-left:0}.metric:last-child{padding-right:0}.metric+.metric{border-left:1px solid var(--pulse-separator)}.metric label{display:block;color:var(--pulse-muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.value{font-size:18px;letter-spacing:-.5px;line-height:1.25;margin:2px 0 0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.unit{font-size:10.5px;color:var(--pulse-muted);margin-left:4px;font-weight:400;letter-spacing:0}.approx{font-weight:450;opacity:.68;margin-right:1px}
     section[hidden]{display:none}.section-head{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:0 0 10px}h2{font-size:14px;font-weight:600;letter-spacing:-.2px;margin:0}.detail-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}.muted{font-size:11px;color:var(--pulse-muted)}.seg{display:flex;padding:3px;background:var(--pulse-hover);border-radius:8px;gap:2px}.seg button{border:0;padding:4px 12px;border-radius:5px;font-size:11px;color:var(--pulse-muted)}.seg button[aria-pressed=true]{background:var(--pulse-control);color:var(--pulse-foreground);box-shadow:0 1px 3px #0001}select{padding:4px 8px;font-size:11px;background:var(--pulse-background)}
-    .scope-seg{position:relative;display:inline-grid;grid-template-columns:1fr 1fr;padding:3px;border:1px solid var(--pulse-border);background:var(--pulse-hover);border-radius:9px;gap:0;margin-bottom:6px;flex:none;isolation:isolate}#scope-controls[hidden]{display:none}.scope-thumb{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:6px;background:var(--pulse-card);border:1px solid color-mix(in srgb,var(--pulse-accent) 35%,var(--pulse-border));box-shadow:0 1px 3px var(--pulse-shadow);transition:transform 190ms cubic-bezier(.23,1,.32,1);pointer-events:none;z-index:0}.scope-seg[data-active-scope=account] .scope-thumb{transform:translateX(100%)}.scope-seg button{position:relative;z-index:1;background:transparent!important;box-shadow:none!important;padding:4px 12px;font-weight:500;transition:color 150ms ease}.scope-seg button[aria-pressed=true]{color:var(--pulse-foreground);font-weight:600}.page[data-scope-loading=true] .totals,.page[data-scope-loading=true] #overview,.page[data-scope-loading=true] #details{opacity:.62;transition:opacity 120ms ease}
+    .scope-seg{position:relative;display:inline-grid;grid-template-columns:repeat(var(--n,2),minmax(0,1fr));padding:3px;border:1px solid var(--pulse-border);background:var(--pulse-hover);border-radius:9px;gap:0;margin-bottom:6px;flex:none;isolation:isolate;max-width:100%}#scope-controls[hidden]{display:none}.scope-seg button[hidden]{display:none}.scope-thumb{position:absolute;top:3px;bottom:3px;left:3px;width:calc((100% - 6px) / var(--n,2));transform:translateX(calc(100% * var(--i,0)));border-radius:6px;background:var(--pulse-card);border:1px solid color-mix(in srgb,var(--pulse-accent) 35%,var(--pulse-border));box-shadow:0 1px 3px var(--pulse-shadow);transition:transform 190ms cubic-bezier(.23,1,.32,1),width 190ms cubic-bezier(.23,1,.32,1);pointer-events:none;z-index:0}.scope-seg button{position:relative;z-index:1;background:transparent!important;box-shadow:none!important;padding:4px 12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color 150ms ease}.scope-seg button[aria-pressed=true]{color:var(--pulse-foreground);font-weight:600}.page[data-scope-loading=true] .totals,.page[data-scope-loading=true] #overview,.page[data-scope-loading=true] #details{opacity:.62;transition:opacity 120ms ease}
     .heat-wrap{overflow-x:auto;padding:3px 3px 7px}.calendar{min-width:680px}.months{display:grid;margin-left:35px;font-size:11px;color:var(--pulse-muted);margin-bottom:7px}.months span{white-space:nowrap}.heat-row{display:flex;gap:9px}.weekdays{display:grid;grid-template-rows:repeat(7,1fr);width:26px;flex:none;font-size:11px;color:var(--pulse-muted)}.heat{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,1fr);gap:3px;width:100%}.heat button{border:0;border-radius:3px;padding:0;min-width:0;aspect-ratio:1;background:var(--pulse-hover);outline-offset:1px}.heat button[data-level="1"],.swatch[data-level="1"]{background:color-mix(in srgb,var(--pulse-accent) 22%,var(--pulse-hover))}.heat button[data-level="2"],.swatch[data-level="2"]{background:color-mix(in srgb,var(--pulse-accent) 45%,var(--pulse-hover))}.heat button[data-level="3"],.swatch[data-level="3"]{background:color-mix(in srgb,var(--pulse-accent) 68%,var(--pulse-hover))}.heat button[data-level="4"],.swatch[data-level="4"]{background:var(--pulse-accent)}.heat button.future{opacity:.25;cursor:default}.heat.week{grid-template-columns:repeat(26,minmax(0,1fr))!important;grid-template-rows:repeat(2,1fr);grid-auto-flow:row}.week button{max-height:28px;aspect-ratio:1}.heat-footer{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:8px 0 16px;font-size:11px;color:var(--pulse-muted)}.scale{display:flex;align-items:center;gap:4px}.swatch{width:11px;height:11px;border-radius:3px;background:var(--pulse-hover)}.selected{padding:12px 0 0;border-top:1px solid var(--pulse-separator);display:flex;justify-content:space-between;gap:16px;align-items:center}.selected button{border:0;color:var(--pulse-accent);font-size:12px;font-weight:550;padding:5px 8px}.selected button:hover{background:var(--pulse-hover)}.selected .title{font-weight:550;margin-bottom:2px}.selected strong{font-weight:550}
     .dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none;background:var(--pulse-foreground)}
     .chart-controls{display:flex;gap:10px;align-items:center}.range{display:flex;align-items:center;gap:10px}.range button{height:26px;width:26px;border:0}.range strong{font-size:12px;font-weight:500;min-width:106px;text-align:center}.legend{display:flex;flex-wrap:wrap;gap:3px 12px;margin:0 0 10px;max-height:46px;overflow-y:auto;padding-right:4px}.legend button{display:flex;align-items:center;gap:5px;padding:2px 0;border:0;border-radius:3px;background:transparent;font-size:11px;line-height:1.35;color:var(--pulse-muted)}.legend button:hover,.legend button[aria-pressed=true]{color:var(--pulse-foreground)}.legend button[aria-pressed=false]{opacity:.35;text-decoration:line-through}
@@ -42,18 +42,19 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     @media(max-width:860px){.totals{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.metric:nth-child(3n+1){padding-left:0;border-left:0}.metric:nth-child(3n){padding-right:0}}
     @media(max-width:760px){.table-wrap{overflow-x:auto}}
     @media(max-width:650px){.page-head{padding:14px 16px 0}.page-body{margin-right:2px;padding:0 8px 14px 16px}.tabs-bar{flex-wrap:wrap;gap:8px}.totals{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 0}.metric{padding:0 12px}.metric:nth-child(odd){padding-left:0;border-left:0}.metric:nth-child(even){padding-left:12px;padding-right:0;border-left:1px solid var(--pulse-separator)}.value{font-size:17px}.section-head{align-items:flex-start;flex-wrap:wrap}.chart-controls{width:100%;justify-content:space-between}.table-wrap{overflow-x:auto}.footer{align-items:flex-start;flex-direction:column;gap:5px}.selected{align-items:flex-start}}
-    @media(max-width:520px){.intro-bottom{align-items:flex-start}.intro-bottom span{line-height:1.5}}
+    @media(max-width:520px){.scope-seg button{padding:4px 8px}.intro-bottom{align-items:flex-start}.intro-bottom span{line-height:1.5}}
     @media(prefers-reduced-motion:reduce){button,.year-menu,.year-chevron,.scope-thumb,.totals,#overview,#details{transition:none}button:active{transform:none}}
   `;view.append(css);
   const page=document.createElement('div');page.className='page';
-  setMarkup(page,`<div class="page-head"><header class="top"><div><h1 id="title"></h1><div class="sub"><span class="live-dot"></span><span id="subtitle"></span></div></div><div class="actions"><button id="locale" type="button" aria-label="Language"><span id="locale-label" class="locale-label">中</span></button><button id="refresh" type="button" aria-label="Refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 7a5 5 0 1 0-1.3 4.4M13 3v4H9"/></svg></button><button id="close" type="button" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div></header><div class="tabs-bar"><nav class="tabs" role="tablist"><button id="overview-tab" role="tab" aria-controls="overview"></button><button id="details-tab" role="tab" aria-controls="details"></button></nav><div class="seg scope-seg" id="scope-controls" role="group" hidden><i class="scope-thumb" aria-hidden="true"></i><button type="button" data-usage-scope="local"></button><button type="button" data-usage-scope="account"></button></div></div></div><div class="page-body" id="page-body"><div class="totals" id="totals"></div><section id="usage-waiting" class="usage-waiting" role="status" hidden></section><section id="overview" role="tabpanel"><div class="section-head"><div><h2 id="activity-title"></h2><div class="muted" id="heat-sub"></div></div><div class="chart-controls"><div class="seg" id="heat-controls"><button data-heat="day"></button><button data-heat="week"></button></div><div class="year-picker"><button id="year" type="button" class="year-trigger" aria-label="Year" aria-haspopup="listbox" aria-controls="year-menu" aria-expanded="false"><span id="year-label"></span><svg class="year-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="year-menu" class="year-menu" role="listbox" aria-label="Year" popover="manual"></div></div></div></div><div class="heat-wrap"><div class="calendar"><div class="months" id="months"></div><div class="heat-row"><div class="weekdays" id="weekdays"></div><div class="heat" id="heat"></div></div></div></div><div class="heat-footer"><span id="heat-summary"></span><div class="scale"><span id="less"></span><i class="swatch"></i><i class="swatch" data-level="1"></i><i class="swatch" data-level="2"></i><i class="swatch" data-level="3"></i><i class="swatch" data-level="4"></i><span id="more"></span></div></div><div class="selected"><div><div class="title" id="selection-title"></div><span class="muted" id="selection-value"></span></div><button id="selection-details"></button></div></section><section id="details" role="tabpanel" hidden><div class="section-head"><h2 id="detail-title"></h2><div class="chart-controls"><div class="range"><button id="previous" aria-label="Previous">‹</button><strong id="range-label"></strong><button id="next" aria-label="Next">›</button></div><div class="seg" id="period-controls"><button data-period="day"></button><button data-period="week"></button><button data-period="month"></button></div></div></div><div class="legend" id="legend"></div><div class="chart-wrap"><div class="mono-chart" id="mono-chart"></div></div><div class="table-wrap"><table class="table"><thead><tr id="table-head"></tr></thead><tbody id="table-body"></tbody></table></div></section><div class="alert" id="alert" hidden></div><footer class="footer"><span id="coverage"></span><span id="timezone"></span></footer></div><div class="tip" id="tip" role="status" hidden></div>`);view.append(page);
+  setMarkup(page,`<div class="page-head"><header class="top"><div><h1 id="title"></h1><div class="sub"><span class="live-dot"></span><span id="subtitle"></span></div></div><div class="actions"><button id="locale" type="button" aria-label="Language"><span id="locale-label" class="locale-label">中</span></button><button id="refresh" type="button" aria-label="Refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 7a5 5 0 1 0-1.3 4.4M13 3v4H9"/></svg></button><button id="close" type="button" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div></header><div class="tabs-bar"><nav class="tabs" role="tablist"><button id="overview-tab" role="tab" aria-controls="overview"></button><button id="details-tab" role="tab" aria-controls="details"></button></nav><div class="seg scope-seg" id="scope-controls" role="group" hidden><i class="scope-thumb" aria-hidden="true"></i><button type="button" data-usage-scope="local"></button><button type="button" data-usage-scope="account"></button><button type="button" data-usage-scope="cli" hidden disabled></button></div></div></div><div class="page-body" id="page-body"><div class="totals" id="totals"></div><section id="usage-waiting" class="usage-waiting" role="status" hidden></section><section id="overview" role="tabpanel"><div class="section-head"><div><h2 id="activity-title"></h2><div class="muted" id="heat-sub"></div></div><div class="chart-controls"><div class="seg" id="heat-controls"><button data-heat="day"></button><button data-heat="week"></button></div><div class="year-picker"><button id="year" type="button" class="year-trigger" aria-label="Year" aria-haspopup="listbox" aria-controls="year-menu" aria-expanded="false"><span id="year-label"></span><svg class="year-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="year-menu" class="year-menu" role="listbox" aria-label="Year" popover="manual"></div></div></div></div><div class="heat-wrap"><div class="calendar"><div class="months" id="months"></div><div class="heat-row"><div class="weekdays" id="weekdays"></div><div class="heat" id="heat"></div></div></div></div><div class="heat-footer"><span id="heat-summary"></span><div class="scale"><span id="less"></span><i class="swatch"></i><i class="swatch" data-level="1"></i><i class="swatch" data-level="2"></i><i class="swatch" data-level="3"></i><i class="swatch" data-level="4"></i><span id="more"></span></div></div><div class="selected"><div><div class="title" id="selection-title"></div><span class="muted" id="selection-value"></span></div><button id="selection-details"></button></div></section><section id="details" role="tabpanel" hidden><div class="section-head"><h2 id="detail-title"></h2><div class="chart-controls"><div class="range"><button id="previous" aria-label="Previous">‹</button><strong id="range-label"></strong><button id="next" aria-label="Next">›</button></div><div class="seg" id="period-controls"><button data-period="day"></button><button data-period="week"></button><button data-period="month"></button></div></div></div><div class="legend" id="legend"></div><div class="chart-wrap"><div class="mono-chart" id="mono-chart"></div></div><div class="table-wrap"><table class="table"><thead><tr id="table-head"></tr></thead><tbody id="table-body"></tbody></table></div></section><div class="alert" id="alert" hidden></div><footer class="footer"><span id="coverage"></span><span id="timezone"></span></footer></div><div class="tip" id="tip" role="status" hidden></div>`);view.append(page);
   const intro=document.createElement('section');intro.id='usage-intro';intro.className='usage-intro';intro.hidden=true;intro.setAttribute('aria-labelledby','usage-intro-title');
   setMarkup(intro,'<div class="intro-heading"><span class="intro-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 2 10 2 10 0V4M3 8c0 2 10 2 10 0"/></svg></span><h2 id="usage-intro-title"></h2></div><div class="intro-copy"><p id="usage-intro-history"></p><p id="usage-intro-scope"></p><p id="usage-intro-storage"></p></div><div class="intro-bottom"><span id="usage-intro-error" role="status"></span><button id="usage-intro-done" type="button"></button></div>');
   page.querySelector('#totals').before(intro);
   const $=id=>view.getElementById(id),text=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value;};
   let value=null,tab='overview',heatMode='day',period='day',year=null,anchor=null,selected=null,disabledModels=new Set(),lastKey='',busy=false,opener=null;
   let disposed=false,refreshMotion=null,refreshDelay=null,finishRefresh=null,accountKey=null,tipTarget=null,tipModel=null,lastScrollTop=0,activeHover=null,restoringDom=false,suppressScrollTipHide=false;
-  const scopeCache=new Map();let activeAccountKey=undefined,pendingScope=null,scopeLoading=false,scopeAnimations=[];
+  const scopeCache=new Map();let activeAccountKey=undefined,lastCliAvailable=undefined,pendingScope=null,scopeLoading=false,scopeAnimations=[];
+  const validScope=s=>s==='local'||s==='account'||s==='cli'?s:'account';
   function resolveActiveAccount(data){
     if(data&&Object.hasOwn(data,'activeAccountKey'))return data.activeAccountKey??null;
     if(data?.scope==='account')return data.accountKey??null;
@@ -63,7 +64,10 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     const nextActive=resolveActiveAccount(data);
     if(activeAccountKey!==undefined&&nextActive!==activeAccountKey)scopeCache.clear();
     activeAccountKey=nextActive;
-    if(data?.scope==='local'||data?.scope==='account')scopeCache.set(data.scope,data);
+    const nextCli=data?.cliAvailable===true;
+    if(lastCliAvailable!==undefined&&nextCli!==lastCliAvailable)scopeCache.clear();
+    lastCliAvailable=nextCli;
+    if(data?.scope==='local'||data?.scope==='account'||(data?.scope==='cli'&&nextCli))scopeCache.set(data.scope,data);
   }
   function animateScopeChange(){
     for(const anim of scopeAnimations)anim.cancel();scopeAnimations=[];
@@ -81,7 +85,9 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     if(replayGuide&&signature!==guideSignature){guideDismissed=false;guideError=false;}
     guideSignature=signature;intro.hidden=guideDismissed;
     text('usage-intro-title',w('先了解你的用量统计','About your token usage','先了解您的用量統計'));
-    text('usage-intro-history',w('默认按当前账号统计实时观测到的请求，避免多账号混计；可读取的本地历史对话因不含账号归属信息，自动回填至「本机全部」供统一查看，已删除或缺失的历史可能无法补齐。','Tracks observed requests per signed-in account by default to prevent cross-account mixing. Available local history lacks account ownership metadata and is imported into All local; deleted or missing history may leave gaps.','預設依目前帳號統計即時觀測到的請求，避免多帳號混計；可讀取的本機歷史對話因不含帳號歸屬資訊，自動回填至「本機全部」供統一檢視，已刪除或缺失的記錄可能無法補齊。'));
+    text('usage-intro-history',value?.cliAvailable===true
+      ?w('默认按当前账号统计实时观测到的请求，避免多账号混计；可读取的本地历史对话与本机 CLI 用量不含账号归属信息，自动汇总至「本机全部」且不计入当前账号，已删除或缺失的历史可能无法补齐。','Tracks observed requests per signed-in account by default to prevent cross-account mixing. Available local history and Antigravity CLI usage lack account ownership metadata; they are included in All local (not Current account), and deleted or missing history may leave gaps.','預設依目前帳號統計即時觀測到的請求，避免多帳號混計；可讀取的本機歷史對話與本機 CLI 用量不含帳號歸屬資訊，自動彙總至「本機全部」且不計入目前帳號，已刪除或缺失的記錄可能無法補齊。')
+      :w('默认按当前账号统计实时观测到的请求，避免多账号混计；可读取的本地历史对话因不含账号归属信息，自动回填至「本机全部」供统一查看，已删除或缺失的历史可能无法补齐。','Tracks observed requests per signed-in account by default to prevent cross-account mixing. Available local history lacks account ownership metadata and is imported into All local; deleted or missing history may leave gaps.','預設依目前帳號統計即時觀測到的請求，避免多帳號混計；可讀取的本機歷史對話因不含帳號歸屬資訊，自動回填至「本機全部」供統一檢視，已刪除或缺失的記錄可能無法補齊。'));
     text('usage-intro-scope',w('统计仅代表本机已记录的 Token 用量，不是账户账单；天、周、月均按 UTC+8 划分。','Totals cover usage recorded on this device, not account billing. Days, weeks and months use UTC+8.','統計僅代表本機已記錄的 Token 用量，非帳號帳單；日、週、月均按 UTC+8 劃分。'));
     text('usage-intro-storage',w('只在本地保存时间、模型和用量，不保存对话正文。删除对话不会扣除已记录的用量。','Only times, models and usage counters are saved locally, never conversation text. Deleting a chat does not subtract usage already recorded.','僅於本機儲存時間、模型與用量，不儲存對話內文。刪除對話不會扣減已記錄的用量。'));
     text('usage-intro-done',guideSaving?w('保存中…','Saving…','儲存中…'):w('知道了','Got it','我知道了'));
@@ -148,16 +154,17 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       const ap=fam&&allPool[fam];if(ap&&ap.tok>0)return ap.cost/ap.tok;
       return fallbackRate;
     };
+    const isCliScope=value?.scope==='cli',allowDayRateFallback=!(value?.scope==='local'&&value?.cliAvailable===true);
     const pools=[];let weeklyTotal=0,waitingSamples=false;
-    for(const [k,win]of weeklyEntries){
+    if(!isCliScope)for(const [k,win]of weeklyEntries){
       const gid=k.slice(0,-7),fam=normFam(gid);
       const fullUsdDirect=Number.isFinite(win?.estimatedFullUsd)&&win.estimatedFullUsd>0?win.estimatedFullUsd:null;
       const fullTokDirect=Number.isFinite(win?.estimatedFullTokens)&&win.estimatedFullTokens>0?win.estimatedFullTokens:null;
       if(!fullUsdDirect&&!fullTokDirect){if(win?.observedTokens>0||win?.usedFraction>0)waitingSamples=true;continue;}
       const winRate=Number.isFinite(win?.observedCostUsd)&&win.observedCostUsd>0&&Number.isFinite(win?.observedTokens)&&win.observedTokens>0?win.observedCostUsd/win.observedTokens:null;
-      const rate=winRate??rateFor(fam);
+      const rate=winRate??(allowDayRateFallback?rateFor(fam):null);
       const estUsd=fullUsdDirect??(rate!==null&&fullTokDirect?fullTokDirect*rate:null);
-      if(estUsd===null)continue;
+      if(estUsd===null){if(win?.observedTokens>0||win?.usedFraction>0)waitingSamples=true;continue;}
       const fullTok=fullTokDirect??(fullUsdDirect!==null&&rate>0?Math.round(fullUsdDirect/rate):null);
       weeklyTotal+=estUsd;
       pools.push({label:familyLabel(fam),usd:estUsd,fullTokens:fullTok,usedFraction:typeof win.usedFraction==='number'?win.usedFraction:null,costBased:fullUsdDirect!==null});
@@ -525,19 +532,37 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     }
     $('usage-waiting').hidden=true;
     syncModels();
-    const activeScope=pendingScope||(value.scope==='local'?'local':'account');
-    text('title',w('用量统计','Token usage','用量統計'));dialog.setAttribute('aria-label',w('用量统计','Token usage','用量統計'));text('subtitle',activeScope==='local'?w(`本机 ${hostLabel} · 全部流经统计`,`Local ${hostLabel} · all local`,`本機 ${hostLabel} · 本機全部`):w(`本机 ${hostLabel} · 当前账号`,`Local ${hostLabel} · current account`,`本機 ${hostLabel} · 目前帳號`));
+    const cliAvailable=value.cliAvailable===true;
+    const visibleScopes=cliAvailable?['local','account','cli']:['local','account'];
+    const rawScope=pendingScope||validScope(value.scope);
+    const activeScope=visibleScopes.includes(rawScope)?rawScope:'local';
+    text('title',w('用量统计','Token usage','用量統計'));dialog.setAttribute('aria-label',w('用量统计','Token usage','用量統計'));
+    text('subtitle',activeScope==='cli'
+      ?w('本机 Antigravity CLI','Local Antigravity CLI','本機 Antigravity CLI')
+      :activeScope==='local'
+        ?(cliAvailable
+          ?w(`本机 ${hostLabel} · 桌面端 + CLI`,`Local ${hostLabel} · Desktop + CLI`,`本機 ${hostLabel} · 桌面版 + CLI`)
+          :w(`本机 ${hostLabel} · 全部流经统计`,`Local ${hostLabel} · all local`,`本機 ${hostLabel} · 本機全部`))
+        :w(`本机 ${hostLabel} · 当前账号`,`Local ${hostLabel} · current account`,`本機 ${hostLabel} · 目前帳號`));
     const scopeControls=$('scope-controls');if(scopeControls){
       const hideControls=typeof onScope!=='function';
       if(scopeControls.hidden!==hideControls)scopeControls.hidden=hideControls;
       const scopeLabel=w('统计范围','Usage scope','統計範圍');
       if(scopeControls.getAttribute('aria-label')!==scopeLabel)scopeControls.setAttribute('aria-label',scopeLabel);
       if(scopeControls.dataset.activeScope!==activeScope)scopeControls.dataset.activeScope=activeScope;
+      scopeControls.style.setProperty('--n',String(visibleScopes.length));
+      scopeControls.style.setProperty('--i',String(Math.max(0,visibleScopes.indexOf(activeScope))));
+      let restoreFocus=false;
       for(const b of scopeControls.querySelectorAll('button')){
-        const k=b.dataset.usageScope,lbl=k==='local'?language.t('usageScopeLocal'):language.t('usageScopeAccount'),pressed=String(activeScope===k);
+        const k=b.dataset.usageScope,hideBtn=k==='cli'&&!cliAvailable;
+        if(hideBtn&&view.activeElement===b)restoreFocus=true;
+        if(b.hidden!==hideBtn)b.hidden=hideBtn;
+        if(b.disabled!==hideBtn)b.disabled=hideBtn;
+        const lbl=k==='local'?language.t('usageScopeLocal'):k==='cli'?language.t('usageScopeCli'):language.t('usageScopeAccount'),pressed=String(activeScope===k);
         if(b.textContent!==lbl)b.textContent=lbl;
         if(b.getAttribute('aria-pressed')!==pressed)b.setAttribute('aria-pressed',pressed);
       }
+      if(restoreFocus)(scopeControls.querySelector(`button[data-usage-scope="${activeScope}"]:not([hidden])`)||scopeControls.querySelector('button:not([hidden])'))?.focus({preventScroll:true});
     }
     if(value.scope==='account'&&value.accountAvailable===false&&!scopeLoading){
       text('overview-tab',w('概览','Overview','概覽'));text('details-tab',w('详情','Details','詳細資料'));
@@ -581,7 +606,9 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       weeklyCard.title=(costDirect?w('按等效 API 成本与周额度进度推算：','Estimated weekly full quota from equivalent API cost & quota progress: ','按等效 API 成本與週額度進度推算：'):w('按近 7 天模型/缓存配比与周额度进度推算：','Estimated weekly full quota from recent model/cache mix & quota progress: ','按近 7 天模型/快取配比與週額度進度推算：'))+usd(fin.weeklyEst.totalUsd)+' USD · '+detail;
     }else{
       weeklyVal.textContent='—';
-      weeklyCard.title=notice|| (fin.waitingSamples?w('本周额度样本较少，消耗达到阈值后自动推算','Not enough weekly quota usage yet; estimates appear once usage crosses threshold','本週額度樣本較少，消耗達到門檻後自動推算'):w('需登录账号并同步周额度后推算','Sign in and sync weekly quota to estimate','需登入帳號並同步週額度後推算'));
+      weeklyCard.title=value.scope==='cli'
+        ?w('CLI 用量未关联账号，无法预测周额度。',"CLI usage isn't linked to an account.",'CLI 用量未連結帳號，無法預估週配額。')
+        :(notice||(fin.waitingSamples?w('本周额度样本较少，消耗达到阈值后自动推算','Not enough weekly quota usage yet; estimates appear once usage crosses threshold','本週額度樣本較少，消耗達到門檻後自動推算'):w('需登录账号并同步周额度后推算','Sign in and sync weekly quota to estimate','需登入帳號並同步週額度後推算')));
     }
     weeklyCard.append(node('label','',w('预测周额度','Est. weekly','預測週額度')),weeklyVal);
     metricCards.push(spendCard,weeklyCard);
@@ -608,13 +635,13 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   function changeTab(next){closeYear(false);clearHover();tab=next;lastScrollTop=0;$('page-body').scrollTop=0;render();}
   $('overview-tab').addEventListener('click',()=>changeTab('overview'));$('details-tab').addEventListener('click',()=>changeTab('details'));
   for(const button of view.querySelectorAll('[data-usage-scope]'))button.addEventListener('click',()=>{
-    if(disposed||!onScope)return;
-    const next=button.dataset.usageScope,currentScope=pendingScope||(value?.scope==='local'?'local':'account');
+    if(disposed||!onScope||button.hidden||button.disabled)return;
+    const next=button.dataset.usageScope,currentScope=pendingScope||validScope(value?.scope);
     if(!next||next===currentScope)return;
     pendingScope=next;
     const cached=scopeCache.get(next);
     const cachedAccount=cached?(Object.hasOwn(cached,'activeAccountKey')?(cached.activeAccountKey??null):(cached.scope==='account'?(cached.accountKey??null):activeAccountKey)):null;
-    const cacheValid=Boolean(cached&&(activeAccountKey===undefined||cachedAccount===activeAccountKey));
+    const cacheValid=Boolean(cached&&(activeAccountKey===undefined||cachedAccount===activeAccountKey)&&(next!=='cli'||cached.cliAvailable===true));
     if(cacheValid){
       if(accountKey&&accountKey!==cached.accountKey){selected=null;disabledModels.clear();year=cached.today.slice(0,4);anchor=cached.today;}
       accountKey=cached.accountKey;value=cached;scopeLoading=false;delete page.dataset.scopeLoading;lastKey=contentKey(cached);render();animateScopeChange();
@@ -690,8 +717,8 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   }
   function close(){languagePicker.close(false);closeYear(false);clearHover();conceal();opener?.focus({preventScroll:true});}
   $('close').addEventListener('click',close);dialog.addEventListener('cancel',event=>{event.preventDefault();close();});dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)close();}});
-  const weeklyQuotaSig=data=>{const qw=data?.quotaWindows;if(!qw||typeof qw!=='object')return '';return Object.entries(qw).filter(([k])=>k.endsWith(':weekly')).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>`${k}:${Math.round(v?.estimatedFullTokens||0)}:${Math.round((v?.estimatedFullUsd||0)*100)}:${Math.round((v?.usedFraction||0)*100)}`).join('|');};
-  const contentKey=data=>JSON.stringify([{...data,updatedAt:undefined,quotaWindows:undefined,activeAccountKey:undefined,status:undefined,summaryStale:undefined},weeklyQuotaSig(data),language.language,themeSignature(),typeof onScope==='function',pendingScope,scopeLoading]);
+  const weeklyQuotaSig=data=>{const qw=data?.quotaWindows;if(!qw||typeof qw!=='object')return '';return Object.entries(qw).filter(([k])=>k.endsWith(':weekly')).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>`${k}:${Math.round(v?.estimatedFullTokens||0)}:${Math.round((v?.estimatedFullUsd||0)*100)}:${Math.round((v?.observedCostUsd||0)*100)}:${Math.round((v?.usedFraction||0)*100)}`).join('|');};
+  const contentKey=data=>JSON.stringify([{...data,updatedAt:undefined,quotaWindows:undefined,accountQuotaWindows:undefined,activeAccountKey:undefined,status:undefined,summaryStale:undefined},weeklyQuotaSig(data),language.language,themeSignature(),typeof onScope==='function',pendingScope,scopeLoading]);
   const within=event=>event.composedPath().includes(dialog);
   function containFocus(event){if(!disposed&&dialog.open&&!within(event)){$('locale').focus({preventScroll:true});}}
   function containKeys(event){
@@ -733,10 +760,11 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     },
     update(data){
       if(disposed)return;
-      if(!data){scopeCache.clear();activeAccountKey=undefined;if(!value)return;value=null;lastKey='';if(dialog.open)render();return;}
+      if(!data){scopeCache.clear();activeAccountKey=undefined;lastCliAvailable=undefined;if(!value)return;value=null;lastKey='';if(dialog.open)render();return;}
       syncScopeCache(data);
       if(pendingScope){
-        if(data.scope!==pendingScope)return;
+        const matchedPending=data.scope===pendingScope||(pendingScope==='cli'&&data.scope==='local'&&(data.requestedScope==='cli'||data.cliAvailable!==true));
+        if(!matchedPending)return;
         const wasLoading=scopeLoading;
         pendingScope=null;scopeLoading=false;delete page.dataset.scopeLoading;
         if(accountKey&&accountKey!==data.accountKey){selected=null;disabledModels.clear();year=data.today.slice(0,4);anchor=data.today;}

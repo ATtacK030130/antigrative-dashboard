@@ -30,8 +30,9 @@ export function validatedInput(value) {
   // Historical usage import is an explicit, user-visible action. It must not
   // be started by the high-frequency inline metrics poll.
   if (value.usageSync === true) result.usageSync = true;
+  if (value.usageOpen === true) result.usageOpen = true;
   if (value.usageOnly === true) result.usageOnly = true;
-  if (value.usageScope === 'local' || value.usageScope === 'account') result.usageScope = value.usageScope;
+  if (value.usageScope === 'local' || value.usageScope === 'account' || value.usageScope === 'cli') result.usageScope = value.usageScope;
   if (value.quotaRefresh === true) result.quotaRefresh = true;
   if (value.includeComposition === true) result.includeComposition = true;
   if (typeof value.composerModel === 'string') {

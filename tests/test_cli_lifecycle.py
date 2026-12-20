@@ -176,12 +176,34 @@ class CliLifecycleTests(unittest.TestCase):
         handler = hooks[cli.HOOK_NAME]['PreInvocation'][0]
         self.assertEqual(handler['type'], 'command')
         self.assertTrue((self.runtime / 'cli' / 'hook.mjs').is_file())
+        self.assertTrue((self.runtime / 'compat' / 'pricing.cjs').is_file())
+        # Feed two statusLine payloads into the installed runtime so the ledger records
+        # a priced request, then verify the installed #usage hook renders estimated cost.
+        data_dir = self.home / 'data'
+        env = {**os.environ, 'AG_PULSE_CLI_DATA': str(data_dir), 'AG_PULSE_CLI_GLYPHS': 'unicode'}
+        status_cmd = cli.read(self.settings)['statusLine']['command']
+        conv_id = '12345678-abcd-ef01-2345-6789abcdef01'
+        for step in (
+            {'conversation_id': conv_id, 'agent_state': 'idle', 'model': {'display_name': 'Claude Sonnet 4.6'},
+             'context_window': {'total_input_tokens': 0, 'total_output_tokens': 0, 'used_percentage': 5}},
+            {'conversation_id': conv_id, 'agent_state': 'idle', 'model': {'display_name': 'Claude Sonnet 4.6'},
+             'context_window': {'total_input_tokens': 150000, 'total_output_tokens': 10000, 'used_percentage': 15,
+                                'current_usage': {'input_tokens': 100000, 'output_tokens': 10000, 'cache_read_input_tokens': 50000, 'cache_creation_input_tokens': 0}}},
+        ):
+            status_res = subprocess.run(status_cmd, shell=True, capture_output=True, encoding='utf-8', timeout=30,
+                                        input=json.dumps(step), env=env)
+            self.assertEqual(status_res.returncode, 0, status_res.stderr)
         # The registered command really answers #usage through the shell transport.
         result = subprocess.run(handler['command'], shell=True, capture_output=True, encoding='utf-8', timeout=30,
-                                input=json.dumps({'lastUserInput': '#用量', 'conversationId': 'x'}),
-                                env={**os.environ, 'AG_PULSE_CLI_DATA': str(self.home / 'data')})
+                                input=json.dumps({'lastUserInput': '#用量', 'conversationId': conv_id}),
+                                env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['terminationBehavior'], 'terminate')
+        payload_out = json.loads(result.stdout)
+        self.assertEqual(payload_out['terminationBehavior'], 'terminate')
+        message = payload_out['injectSteps'][0]['errorMessage']['userMessage']
+        self.assertNotIn('unavailable', message)
+        self.assertIn('Claude Sonnet 4.6', message)
+        self.assertIn('≈$0.47', message)
         status = io.StringIO()
         with patch('sys.stdout', status):
             cli.status(self.home)

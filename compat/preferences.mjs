@@ -5,11 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { platformPaths } from './platform.mjs';
 
 export function validateUsageScope(value) {
-  if(!['local','account'].includes(value))throw new Error('Invalid usage scope preference');
+  if(!['local','account','cli'].includes(value))throw new Error('Invalid usage scope preference');
   return value;
 }
 function storedUsageScope(value) {
-  return ['local','account'].includes(value)?value:undefined;
+  return ['local','account','cli'].includes(value)?value:undefined;
 }
 export function validateLanguage(value) {
   if (value!=='en'&&value!=='zh-CN'&&value!=='zh-TW') throw new Error('Invalid language preference');

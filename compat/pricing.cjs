@@ -19,18 +19,21 @@ module.exports = function createPricing() {
   const tierSuffix = /[\s-]+(extra[\s-]+high|xhigh|high|medium|med|low|minimal|thinking|max|tiered|orchestrator)$/i;
   const orchParen = /^orchestrator\s*\((.+)\)$/i;
   const orchPrefix = /^orchestrator[\s-]+(.+)$/i;
-  // Known published Gemini 4 codenames seed bare Orchestrator aliases even if only the
-  // Orchestrator entry appears in a slice. Any new codename (e.g. Gemini 4 Krypton or
-  // Gemini 5 Helix) is discovered dynamically from observed full names.
+  // Known published Gemini codenames seed bare Orchestrator and unversioned aliases even if
+  // only a subset appears in a slice. Any new codename (e.g. Gemini 4 Krypton, Gemini Krypton
+  // or Gemini 5 Helix) is discovered dynamically from observed full names.
   const geminiSeedAliases = new Map([
     ['argon', 'Gemini 4 Argon'],
     ['argon trial', 'Gemini 4 Argon Trial'],
     ['carbon', 'Gemini 4 Carbon'],
+    ['helium', 'Gemini Helium'],
     ['hydrogen', 'Gemini 4 Hydrogen'],
     ['neon', 'Gemini 4 Neon'],
   ]);
-  const geminiCodename = /^gemini[\s-]+(\d+(?:\.\d+)?)[\s-]+(.+)$/i;
+  const geminiVersionedCodename = /^gemini[\s-]+(\d+(?:\.\d+)?)[\s-]+(.+)$/i;
+  const geminiUnversionedCodename = /^gemini[\s-]+([a-z].*)$/i;
   const geminiGenericTier = /^(?:pro|flash|ultra|nano|lite|mini|exp|experimental|preview|thinking|live)(?:[\s-].*)?$/i;
+  const stripGeminiPrefix = fn => fn.replace(/^Gemini\s+(?:\d+(?:\.\d+)?\s+)?/i, '');
 
   function formatModelBase(base) {
     let name = base.trim().replace(/\s+/g, ' ');
@@ -46,6 +49,13 @@ module.exports = function createPricing() {
     } else {
       name = name.replace(/(^|[\s-])(\d+)-(\d)(?=$|[\s-])/g, '$1$2.$3');
     }
+    name = name
+      .replace(/^gpt[\s-]+oss\b/i, 'GPT-OSS')
+      .replace(/^(GPT-OSS\s+\d+)b\b/i, '$1B')
+      .replace(/^gpt-(\d)/i, 'GPT $1')
+      .replace(/^(o\d+)-(pro|mini|nano)\b/i, (_, o, suffix) => `${o.toLowerCase()} ${suffix[0].toUpperCase()}${suffix.slice(1).toLowerCase()}`)
+      .replace(/^claude\s+(\d+(?:\.\d+)?)\s+(opus|sonnet|haiku)\b/i, (_, v, f) => `Claude ${f[0].toUpperCase()}${f.slice(1).toLowerCase()} ${v}`)
+      .replace(/\bflash[\s-]+lite\b/gi, 'Flash-Lite');
     return name;
   }
 
@@ -54,7 +64,7 @@ module.exports = function createPricing() {
     const input = String(raw || '').trim();
     const hit = parsedCache.get(input);
     if (hit) return hit;
-    let base = input.replace(/-n$/i, '').trim();
+    let base = input.replace(/(?:-20\d{6}|-n)+$/i, '').trim();
     const tiers = [];
     for (let i = 0; i < 3; i++) {
       let m = base.match(tierParen) || base.match(tierSuffix);
@@ -62,7 +72,7 @@ module.exports = function createPricing() {
         const rest = base.slice(0, m.index).trim();
         if (!rest) break;
         tiers.unshift(tierMap[m[1].toLowerCase().replace(/[\s-]+/g, ' ')] || m[1]);
-        base = rest;
+        base = rest.replace(/-20\d{6}$/, '').trim();
         continue;
       }
       m = base.match(orchParen) || base.match(orchPrefix);
@@ -76,16 +86,24 @@ module.exports = function createPricing() {
       break;
     }
     const fullName = formatModelBase(base);
-    let shortName = fullName, shortKey = null, hasPrefix = false;
-    const gm = fullName.match(geminiCodename);
+    let shortName = fullName, shortKey = null, hasPrefix = false, hasVersion = false;
+    const gm = fullName.match(geminiVersionedCodename);
     if (gm && /^[a-z]/i.test(gm[2]) && !geminiGenericTier.test(gm[2])) {
       shortName = gm[2];
       shortKey = shortName.toLowerCase();
       hasPrefix = true;
+      hasVersion = true;
+    } else if (!gm) {
+      const um = fullName.match(geminiUnversionedCodename);
+      if (um && !geminiGenericTier.test(um[1])) {
+        shortName = um[1];
+        shortKey = shortName.toLowerCase();
+        hasPrefix = true;
+      }
     }
     const key = fullName.toLowerCase();
     const tier = tiers.join(' · ');
-    const parsed = { key, name: shortName, fullName, shortKey, hasPrefix, tier, hasDisplay: /[A-Z\s]/.test(base) };
+    const parsed = { key, name: shortName, fullName, shortKey, hasPrefix, hasVersion, tier, hasDisplay: /[A-Z\s]/.test(base) };
     if (parsedCache.size >= 2048) parsedCache.clear();
     parsedCache.set(input, parsed);
     return parsed;
@@ -94,7 +112,7 @@ module.exports = function createPricing() {
   function defaultShortAliases() {
     const shortAliases = new Map();
     for (const [sk, fn] of geminiSeedAliases) {
-      shortAliases.set(sk, { key: fn.toLowerCase(), name: fn.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, ''), fullName: fn });
+      shortAliases.set(sk, { key: fn.toLowerCase(), name: stripGeminiPrefix(fn), fullName: fn });
     }
     return { shortAliases, ambiguousShorts: new Set() };
   }
@@ -102,22 +120,32 @@ module.exports = function createPricing() {
   const seedState = defaultShortAliases();
 
   function buildShortAliases(rawModels = []) {
-    const observed = new Map();
+    const observedVersioned = new Map();
+    const observedUnversioned = new Map();
     for (const raw of rawModels) {
       const p = parseModelBase(raw);
       if (!p.hasPrefix || !p.shortKey) continue;
-      const cur = observed.get(p.shortKey);
-      if (cur === undefined) observed.set(p.shortKey, { key: p.key, name: p.name, fullName: p.fullName });
-      else if (cur && cur.key !== p.key) observed.set(p.shortKey, null);
+      if (p.hasVersion) {
+        const cur = observedVersioned.get(p.shortKey);
+        if (cur === undefined) observedVersioned.set(p.shortKey, { key: p.key, name: p.name, fullName: p.fullName });
+        else if (cur && cur.key !== p.key) observedVersioned.set(p.shortKey, null);
+      } else if (!observedUnversioned.has(p.shortKey)) {
+        observedUnversioned.set(p.shortKey, { key: p.key, name: p.name, fullName: p.fullName });
+      }
     }
     const shortAliases = new Map();
     const ambiguousShorts = new Set();
     for (const [sk, fn] of geminiSeedAliases) {
-      if (!observed.has(sk)) {
-        shortAliases.set(sk, { key: fn.toLowerCase(), name: fn.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, ''), fullName: fn });
+      if (!observedVersioned.has(sk)) {
+        shortAliases.set(sk, { key: fn.toLowerCase(), name: stripGeminiPrefix(fn), fullName: fn });
       }
     }
-    for (const [sk, info] of observed) {
+    for (const [sk, info] of observedUnversioned) {
+      if (!observedVersioned.has(sk) && !shortAliases.has(sk)) {
+        shortAliases.set(sk, info);
+      }
+    }
+    for (const [sk, info] of observedVersioned) {
       if (info) shortAliases.set(sk, info);
       else ambiguousShorts.add(sk);
     }
@@ -130,6 +158,10 @@ module.exports = function createPricing() {
     const ambiguousShorts = aliases?.ambiguousShorts || seedState.ambiguousShorts;
     if (!p.hasPrefix) {
       const alias = shortAliases.get(p.key);
+      if (alias) return { ...p, key: alias.key, name: alias.name, fullName: alias.fullName };
+    } else if (!p.hasVersion && p.shortKey) {
+      if (ambiguousShorts.has(p.shortKey)) return { ...p, name: p.fullName };
+      const alias = shortAliases.get(p.shortKey);
       if (alias) return { ...p, key: alias.key, name: alias.name, fullName: alias.fullName };
     } else if (p.shortKey && ambiguousShorts.has(p.shortKey)) {
       return { ...p, name: p.fullName };
@@ -144,9 +176,9 @@ module.exports = function createPricing() {
   function modelPrice(key, date = '') {
     const k = String(key || '').toLowerCase(), d = String(date || '');
     const afterDec26 = d >= '2026-12-01', afterJan27 = d >= '2027-01-01';
-    if (/^gemini 4 neon\b/.test(k)) return { base: [3, 0.15, 0, 15], note: 'flat1m' };
-    if (/^gemini 4 hydrogen\b/.test(k)) return { base: [1.5, 0.075, 0, 7.5], note: 'flat1m' };
-    if (/^gemini 4 (carbon|argon)\b/.test(k)) return afterDec26 ? { base: [4, 0.2, 0, 20], note: 'flat1m' } : { base: [2, 0.1, 0, 10], note: 'intro' };
+    if (/^gemini (?:4 )?neon\b/.test(k)) return { base: [3, 0.15, 0, 15], note: 'flat1m' };
+    if (/^gemini (?:4 )?hydrogen\b/.test(k)) return { base: [1.5, 0.075, 0, 7.5], note: 'flat1m' };
+    if (/^gemini (?:4 )?(carbon|argon)\b/.test(k)) return afterDec26 ? { base: [4, 0.2, 0, 20], note: 'flat1m' } : { base: [2, 0.1, 0, 10], note: 'intro' };
     if (/^gemini 3\.[678] flash\b/.test(k)) return afterJan27 ? { base: [1.5, 0.15, 0, 7.5] } : { base: [0.75, 0.075, 0, 3.75], note: 'intro' };
     if (/^gemini 3\.5 flash[\s-]lite\b/.test(k)) return { base: [0.3, 0.03, 0, 2.5] };
     if (/^gemini 3\.1 flash[\s-]lite\b/.test(k)) return { base: [0.25, 0.025, 0, 1.5] };
@@ -181,12 +213,39 @@ module.exports = function createPricing() {
     return null;
   }
 
+  // Official prompt-length step-up thresholds used in modelPrice() (>100K/200K/272K).
+  // Bucketing per-request totals into these bands lets aggregated ledgers compute
+  // exact long-context tier costs without storing individual request rows.
+  const PROMPT_BAND_THRESHOLDS = [100000, 200000, 272000];
+
+  function promptBand(promptTokens) {
+    const n = Number(promptTokens) || 0;
+    for (let i = 0; i < PROMPT_BAND_THRESHOLDS.length; i++) {
+      if (n <= PROMPT_BAND_THRESHOLDS[i]) return 'b' + i;
+    }
+    return 'b' + PROMPT_BAND_THRESHOLDS.length;
+  }
+
   function tokenCost(r, p) {
     if (!p) return null;
     const inp = (r.uncached || 0) + (r.cacheRead || 0) + (r.cacheWrite || 0);
     const avgIn = p.longAt && r.requests > 0 ? inp / r.requests : 0;
     const rate = p.long && avgIn > p.longAt ? p.long : p.base;
     return ((r.uncached || 0) * rate[0] + (r.cacheRead || 0) * rate[1] + (r.cacheWrite || 0) * rate[2] + (r.output || 0) * rate[3]) / 1e6;
+  }
+
+  function bandedTokenCost(bands, p) {
+    if (!p || !bands || typeof bands !== 'object') return null;
+    let total = 0, seen = false;
+    for (const band of Object.values(bands)) {
+      if (!band || !(band.requests > 0)) continue;
+      const c = tokenCost(band, p);
+      if (c !== null) {
+        total += c;
+        seen = true;
+      }
+    }
+    return seen ? total : null;
   }
 
   function requestCostUsd(row, date = '', aliases = seedState) {
@@ -206,7 +265,7 @@ module.exports = function createPricing() {
   function quotaFamily(raw) {
     const s = String(raw || '');
     if (/(?:^|[^a-z])argon(?:$|[^a-z])/i.test(s)) return 'gemini-argon';
-    if (/gemini|hydrogen|carbon|neon|orchestrator/i.test(s)) return 'gemini';
+    if (/gemini|hydrogen|carbon|neon|helium|orchestrator/i.test(s)) return 'gemini';
     if (/claude|sonnet|opus|haiku|anthropic|gpt|openai/i.test(s) || /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/i.test(s) || /^3p(?:$|[-_])/i.test(s)) return '3p';
     return null;
   }
@@ -265,6 +324,8 @@ module.exports = function createPricing() {
   }
 
   return {
+    PROMPT_BAND_THRESHOLDS,
+    promptBand,
     geminiSeedAliases,
     formatModelBase,
     parseModelBase,
@@ -272,6 +333,7 @@ module.exports = function createPricing() {
     parseModelTier,
     modelPrice,
     tokenCost,
+    bandedTokenCost,
     requestCostUsd,
     quotaFamily,
     computeFamilyRates,

@@ -14,6 +14,7 @@ import { previewPayload, previewStats } from '../samples.mjs';
 
 const statusline = fileURLToPath(new URL('../statusline.mjs', import.meta.url));
 const hook = fileURLToPath(new URL('../hook.mjs', import.meta.url));
+const usageCli = fileURLToPath(new URL('../usage.mjs', import.meta.url));
 const ID = '12345678-abcd-ef01-2345-6789abcdef01';
 const payload = (state, input, output, usage = null, extra = {}) => ({
   conversation_id: ID, session_id: ID, agent_state: state, model: { display_name: 'Gemini 3.5 Flash (High)' },
@@ -49,7 +50,12 @@ test('ledger attributes only observed deltas, tracks turns, cache hit and genera
   assert.equal(summary.lastTurn.output, 600); assert.equal(summary.lastTurn.elapsed, 22000);
   assert.ok(Math.abs(summary.lastTurn.tps - 600 / 13) < 0.01);
   assert.equal(summary.session.cacheRate, 60);
-  assert.deepEqual(day.models, { 'Gemini 3.5 Flash (High)': { input: 1000, output: 600 } });
+  assert.deepEqual(day.models, {
+    'Gemini 3.5 Flash (High)': {
+      input: 1000, output: 600, requests: 2, uncached: 400, cacheRead: 600, cacheWrite: 0, cacheBase: 1000, requestOutput: 600,
+      priceBands: { b0: { uncached: 400, cacheRead: 600, cacheWrite: 0, output: 600, requests: 2 } },
+    },
+  });
 });
 
 test('compaction or counter resets rebaseline instead of producing negative usage', () => {
@@ -177,4 +183,207 @@ test('report aggregates ranges, models and a 14-day sparkline in both languages'
   assert.equal(sparkline([0, 1, 8], true), '.:@');
   const empty = await usageText({ dir: join(tmpdir(), 'pulse-missing-dir'), language: 'zh-CN' });
   assert.match(empty, /暂无用量记录/);
+});
+
+test('ledger separates dIn from request.input, gates incomplete cache/output, and guards prototype keys', () => {
+  const start = Date.parse('2026-11-23T10:00:00');
+  const day = dayKey(start);
+  const record = simulate([
+    [0, payload('idle', 0, 0)],
+    // dIn = 5000 (cumulative includes cached tokens), while request.input (uncached) is only 300.
+    [1000, payload('working', 5000, 200, usage(300, 200, 4500, 200), { model: { display_name: 'Claude Sonnet 4.6' } })],
+    // Incomplete request: cacheRead is null -> increments requests/uncached/requestOutput, NOT cacheBase or priceBands.
+    [2000, payload('working', 5500, 300, { input_tokens: 500, output_tokens: 100, cache_read_input_tokens: null, cache_creation_input_tokens: 50 }, { model: { display_name: 'Claude Sonnet 4.6' } })],
+    // Incomplete output: cacheComplete is true, but output is null -> updates cacheBase, NOT priceBands.
+    [3000, payload('working', 6100, 300, { input_tokens: 200, output_tokens: null, cache_read_input_tokens: 400, cache_creation_input_tokens: 0 }, { model: { display_name: 'Claude Sonnet 4.6' } })],
+    // Prototype-like model names do not pollute Object.prototype or collide with inherited properties.
+    [4000, payload('working', 6200, 350, usage(100, 50, 0), { model: { display_name: '__proto__' } })],
+    [5000, payload('idle', 6300, 400, usage(100, 50, 0), { model: { display_name: 'constructor' } })],
+  ], start);
+  const sonnet = record.days[day].models['Claude Sonnet 4.6'];
+  assert.equal(sonnet.input, 6100);
+  assert.equal(sonnet.output, 300);
+  assert.equal(sonnet.requests, 3);
+  assert.equal(sonnet.uncached, 1000);
+  assert.equal(sonnet.requestOutput, 300);
+  assert.equal(sonnet.cacheRead, 4900);
+  assert.equal(sonnet.cacheWrite, 200);
+  assert.equal(sonnet.cacheBase, 5600);
+  assert.deepEqual(sonnet.priceBands, { b0: { uncached: 300, cacheRead: 4500, cacheWrite: 200, output: 200, requests: 1 } });
+  assert.equal(({}).requests, undefined);
+  assert.equal(Object.hasOwn(record.days[day].models, '__proto__'), true);
+  assert.equal(Object.hasOwn(record.days[day].models, 'constructor'), true);
+  // Estimated cost prices ONLY the complete request (300*3 + 4500*0.3 + 200*3.75 + 200*15)/1e6 = 0.006, not dIn=6100.
+  const report = buildReport({ records: [record], current: record, isCurrent: true, now: start + 10000 });
+  const expected = (300 * 3 + 4500 * 0.3 + 200 * 3.75 + 200 * 15) / 1e6;
+  assert.ok(Math.abs(report.ranges.today.modelStats['Claude Sonnet 4.6'].estimatedCost - expected) < 1e-12);
+});
+
+test('missing current_usage between identical snapshots does not double the price', () => {
+  const sample = usage(300, 20, 700);
+  const record = simulate([
+    [0, payload('idle', 0, 0)], [1000, payload('working', 1000, 20, sample)],
+    [2000, payload('idle', 1000, 20)], [3000, payload('working', 1000, 20, sample)],
+  ]);
+  const day = Object.values(record.days)[0];
+  assert.equal(day.requests, 1);
+  assert.equal(day.models[record.model].priceBands.b0.requests, 1);
+});
+
+test('banded pricing matches exact longAt step-up boundaries (100K/200K/272K) and date transitions', () => {
+  const start = Date.parse('2026-11-30T10:00:00');
+  const nextDay = Date.parse('2026-12-01T10:00:00');
+  const cases = [
+    ['Claude Haiku 5.5', [usage(50000, 10000, 50000), usage(50001, 10000, 50000)],
+      (50000 * 0.1 + 50000 * 0.01 + 10000 * 0.5) / 1e6 + (50001 * 0.5 + 50000 * 0.05 + 10000 * 2.5) / 1e6],
+    ['Gemini 3.5 Pro', [usage(100000, 10000, 100000), usage(100001, 10000, 100000)],
+      (100000 * 2 + 100000 * 0.2 + 10000 * 12) / 1e6 + (100001 * 4 + 100000 * 0.4 + 10000 * 18) / 1e6],
+    ['GPT 5.4', [usage(72000, 10000, 200000), usage(72001, 10000, 200000)],
+      (72000 * 2.5 + 200000 * 0.25 + 10000 * 15) / 1e6 + (72001 * 5 + 200000 * 0.5 + 10000 * 22.5) / 1e6],
+  ];
+  for (const [modelName, [reqEq, reqGt], expected] of cases) {
+    const rec = simulate([
+      [0, payload('idle', 0, 0, null, { model: { display_name: modelName } })],
+      [1000, payload('working', 200000, 10000, reqEq, { model: { display_name: modelName } })],
+      [2000, payload('idle', 500000, 20000, reqGt, { model: { display_name: modelName } })],
+    ], start);
+    const report = buildReport({ records: [rec], current: rec, isCurrent: true, now: start + 5000 });
+    assert.ok(Math.abs(report.conversation.estimatedCost - expected) < 1e-12, `${modelName}: ${report.conversation.estimatedCost} vs ${expected}`);
+    assert.ok(Math.abs(report.ranges.today.estimatedCost - expected) < 1e-12);
+  }
+  // Date-dependent intro -> flat pricing on 2026-12-01 for Gemini 4 Carbon.
+  const dateRec = simulate([
+    [0, payload('idle', 0, 0, null, { model: { display_name: 'Gemini 4 Carbon' } })],
+    [1000, payload('working', 100000, 10000, usage(100000, 10000, 0), { model: { display_name: 'Gemini 4 Carbon' } })],
+    [nextDay - start, payload('idle', 300000, 30000, usage(200000, 20000, 0), { model: { display_name: 'Gemini 4 Carbon' } })],
+  ], start);
+  const dateReport = buildReport({ records: [dateRec], current: dateRec, isCurrent: true, now: nextDay + 5000 });
+  assert.ok(Math.abs(dateReport.ranges.today.estimatedCost - 1.2) < 1e-12);
+  assert.ok(Math.abs(dateReport.conversation.estimatedCost - 1.5) < 1e-12);
+});
+
+test('legacy { input, output } records stay backwards-compatible without faking $0, and top-4 shares use all models', () => {
+  const now = Date.parse('2026-11-23T12:00:00');
+  const today = dayKey(now);
+  const legacyRecord = {
+    schema: 1, key: conversationKey('legacy-conv'), model: 'Gemini 3.5 Flash (High)', modelId: null,
+    firstSeen: now - 5000, lastSeen: now - 1000, baseline: { input: 0, output: 0, cost: null },
+    last: { t: now - 1000, state: 'idle', input: 1000, output: 500, cost: null, usage: ',,,' },
+    totals: { input: 1000, output: 500, cost: null, estimated: false }, request: null, context: null, quotas: null,
+    observed: { input: 1000, output: 500, cacheRead: 0, cacheBase: 0, cost: 0, requests: 0 }, genMs: 0,
+    days: {
+      [today]: {
+        input: 1000, output: 500, cacheRead: 0, cacheBase: 0, cost: 0, requests: 0,
+        models: {
+          'Legacy Model A': { input: 200, output: 100 },
+          'Legacy Model B': { input: 200, output: 100 },
+          'Legacy Model C': { input: 200, output: 100 },
+          'Legacy Model D': { input: 200, output: 100 },
+          'Legacy Model E': { input: 200, output: 100 },
+        },
+      },
+    },
+    turn: null, lastTurn: null,
+  };
+  const report = buildReport({ records: [legacyRecord], current: legacyRecord, isCurrent: true, now });
+  assert.equal(report.conversation.estimatedCost, null);
+  assert.equal(report.ranges.today.estimatedCost, null);
+  assert.equal(report.ranges.week.models['Legacy Model A'], 300);
+  assert.deepEqual(report.ranges.week.modelStats['Legacy Model A'], {
+    tokens: 300, requests: 0, cacheRead: 0, cacheBase: 0, cacheRate: null, estimatedCost: null,
+  });
+  const text = renderReport(report, { language: 'en' });
+  assert.doesNotMatch(text, /\$0/);
+  // Each of 5 equal models is 20% of total (not 25% of top 4).
+  assert.match(text, /Legacy Model A\s+300\s+██░░░░░░░░ 20%\s+Cache --\s+--/);
+  assert.doesNotMatch(text, /Legacy Model E/);
+});
+
+test('cost rendering handles positive host cost, zero host cost, and null host cost across 3 languages and ASCII/JSON', () => {
+  const now = Date.parse('2026-11-23T12:00:00');
+  const makeRec = (id, costObj) => {
+    let rec = null;
+    const key = conversationKey(id);
+    rec = update(rec, normalize(payload('idle', 0, 0, null, {
+      conversation_id: id, session_id: id, model: { display_name: 'Claude Sonnet 4.6' },
+      ...(costObj ? { cost: costObj } : {}),
+    })), key, now - 5000).record;
+    rec = update(rec, normalize(payload('idle', 150000, 10000, usage(100000, 10000, 50000), {
+      conversation_id: id, session_id: id, model: { display_name: 'Claude Sonnet 4.6' },
+      ...(costObj ? { cost: { ...costObj, total_usd: costObj.total_usd === 0 ? 0 : (costObj.total_usd ?? null) } } : {}),
+    })), key, now - 1000).record;
+    return rec;
+  };
+
+  // Positive host cost (exact $1.23 delta from 0 -> 1.23)
+  let recPos = update(null, normalize(payload('idle', 0, 0, null, {
+    conversation_id: 'pos', session_id: 'pos', model: { display_name: 'Claude Sonnet 4.6' }, cost: { total_usd: 0, estimated: false },
+  })), conversationKey('pos'), now - 5000).record;
+  recPos = update(recPos, normalize(payload('idle', 150000, 10000, usage(100000, 10000, 50000), {
+    conversation_id: 'pos', session_id: 'pos', model: { display_name: 'Claude Sonnet 4.6' }, cost: { total_usd: 1.23, estimated: false },
+  })), conversationKey('pos'), now - 1000).record;
+  const posText = renderReport(buildReport({ records: [recPos], current: recPos, isCurrent: true, now }), { language: 'en' });
+  assert.match(posText, /Cost\s+\$1\.23/);
+  assert.match(posText, /Today\s+160K\s+33%\s+\$1\.23/);
+
+  // Zero host cost and null host cost both fall back to estimated cost (~$0.47).
+  for (const [id, costObj] of [['zero', { total_usd: 0 }], ['null', null]]) {
+    const rec = makeRec(id, costObj);
+    const report = buildReport({ records: [rec], current: rec, isCurrent: true, now });
+    for (const [language, estLabel, cacheLabel] of [['en', 'Est. cost', 'Cache'], ['zh-CN', '估算费用', '缓存'], ['zh-TW', '預估費用', '快取']]) {
+      const unicode = renderReport(report, { language, color: false, ascii: false });
+      const ascii = renderReport(report, { language, color: false, ascii: true });
+      const colored = renderReport(report, { language, color: true, ascii: false });
+      assert.match(unicode, new RegExp(`${estLabel}\\s+≈\\$0\\.47`));
+      assert.match(unicode, new RegExp(`${cacheLabel} 33%\\s+≈\\$0\\.47`));
+      assert.match(ascii, new RegExp(`${estLabel}\\s+~\\$0\\.47`));
+      assert.doesNotMatch(ascii, /[█░▁-▇·●↑↓≈↻─…]/);
+      const uLines = unicode.split('\n'), aLines = ascii.split('\n'), cLines = colored.split('\n');
+      assert.equal(aLines.length, uLines.length);
+      uLines.forEach((line, idx) => {
+        assert.equal(displayWidth(aLines[idx]), displayWidth(line));
+        assert.equal(cLines[idx].replace(/\x1b\[[\d;]*m/g, ''), line);
+      });
+    }
+  }
+});
+
+test('usage CLI --json keeps top-level { ranges, daily, conversation } without ANSI, paths, or raw IDs', () => {
+  const now = Date.now();
+  const dir = mkdtempSync(join(tmpdir(), 'pulse-usage-json-'));
+  try {
+    let rec = update(null, normalize(payload('idle', 0, 0, null, {
+      conversation_id: ID, session_id: ID, model: { display_name: 'Claude Sonnet 4.6' },
+    })), conversationKey(ID), now - 5000).record;
+    rec = update(rec, normalize(payload('idle', 150000, 10000, usage(100000, 10000, 50000), {
+      conversation_id: ID, session_id: ID, model: { display_name: 'Claude Sonnet 4.6' },
+    })), conversationKey(ID), now - 1000).record;
+    save(dir, rec);
+    const res = spawnSync(process.execPath, [usageCli, '--json'], {
+      encoding: 'utf8', env: { ...process.env, AG_PULSE_CLI_DATA: dir },
+    });
+    assert.equal(res.status, 0, res.stderr || String(res.error || ''));
+    assert.doesNotMatch(res.stdout, /\x1b|12345678-abcd/);
+    const parsed = JSON.parse(res.stdout);
+    assert.deepEqual(Object.keys(parsed).sort(), ['conversation', 'daily', 'ranges']);
+    assert.equal(typeof parsed.ranges.week.models['Claude Sonnet 4.6'], 'number');
+    assert.equal(parsed.ranges.week.modelStats['Claude Sonnet 4.6'].requests, 1);
+    assert.ok(parsed.ranges.week.estimatedCost > 0.46 && parsed.ranges.week.estimatedCost < 0.47);
+    assert.ok(parsed.conversation.estimatedCost > 0.46 && parsed.conversation.estimatedCost < 0.47);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('unknown models and ambiguous short model aliases yield null estimatedCost', () => {
+  const now = Date.parse('2026-11-23T12:00:00');
+  const rec = simulate([
+    [0, payload('idle', 0, 0)],
+    [1000, payload('working', 1000, 100, usage(1000, 100, 0), { model: { display_name: 'Unknown Custom Model' } })],
+    [2000, payload('working', 2100, 200, usage(1100, 100, 0), { model: { display_name: 'Gemini 4 Carbon' } })],
+    [3000, payload('working', 3300, 300, usage(1200, 100, 0), { model: { display_name: 'Gemini 5 Carbon' } })],
+    [4000, payload('idle', 4600, 400, usage(1300, 100, 0), { model: { display_name: 'Carbon' } })],
+  ], now - 10000);
+  const report = buildReport({ records: [rec], current: rec, isCurrent: true, now });
+  assert.equal(report.ranges.today.modelStats['Unknown Custom Model'].estimatedCost, null);
+  assert.equal(report.ranges.today.modelStats['Carbon'].estimatedCost, null);
+  assert.ok(report.ranges.today.modelStats['Gemini 4 Carbon'].estimatedCost > 0);
 });

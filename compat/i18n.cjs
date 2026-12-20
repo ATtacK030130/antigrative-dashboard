@@ -40,7 +40,7 @@ module.exports = function createDashboardI18n(initialLanguage) {
       cacheCoverage:'{measured} of {total} requests',language:'Language',switchLanguage:'Switch to Chinese',languageSaveFailed:'Language preference could not be saved. Please retry.',checkUpdate:'Check for updates',reconnecting:'Waiting to reconnect',panelUnavailable:'The statistics panel cannot connect right now.',invalidData:'Incompatible statistics data',
       usageToday:'Today',usageMonth:'This month',usageOpen:'View token usage',
       panelSpeedTrend:'Recent request speed',panelSpeedTrendMeta:'Last {n} requests',panelSpeedTrendWaiting:'Waiting for more requests…',panelSpeedAvgTag:'Avg {rate}',panelUsage14d:'Last 14 days',panelUsage14dHint:'Click to open full usage dashboard',panelUsageNew:'New',
-      usageScopeLocal:'All local',usageScopeAccount:'Current account',quotaWindowUsage:'Window tokens',quotaWindowFullRef:'~{full} full',quotaWindowBasis:'Recorded local tokens for this account in this quota window; estimated full capacity is a proportional reference only (weighting varies by model and cache).',
+      usageScopeLocal:'All local',usageScopeAccount:'Current account',usageScopeCli:'CLI',quotaWindowUsage:'Window tokens',quotaWindowFullRef:'~{full} full',quotaWindowBasis:'Recorded local tokens for this account in this quota window; estimated full capacity is a proportional reference only (weighting varies by model and cache).',
       panelInlineReconnecting:'Inline widget is reconnecting automatically; statistics remain available in this panel.',
       panelRemoteHub:'Remote SSH/WSL hub: inline bar unavailable; full statistics remain available here.',
       panelDebugPortReady:'Host started without remote debugging (launch shortcut configured); fully quit and reopen Antigravity for the inline bar. Statistics remain available here.',
@@ -82,7 +82,7 @@ module.exports = function createDashboardI18n(initialLanguage) {
       language:'语言',switchLanguage:'Switch to English',languageSaveFailed:'语言设置暂时无法保存，请重试。',checkUpdate:'检查更新',reconnecting:'等待控件重新连接',panelUnavailable:'统计面板暂时无法连接',invalidData:'统计数据格式不兼容',
       usageToday:'今日用量',usageMonth:'本月用量',usageOpen:'查看用量统计',
       panelSpeedTrend:'最近请求速度',panelSpeedTrendMeta:'最近 {n} 次请求',panelSpeedTrendWaiting:'等待更多请求…',panelSpeedAvgTag:'均值 {rate}',panelUsage14d:'近 14 天用量',panelUsage14dHint:'点击查看完整用量统计',panelUsageNew:'新增',
-      usageScopeLocal:'本机全部',usageScopeAccount:'当前账号',quotaWindowUsage:'周期用量',quotaWindowFullRef:'约 {full} 满额',quotaWindowBasis:'当前账号该额度周期内本机实测流经 Token；估算满额仅作同比例参考（不同模型与缓存折算权重不同）。',
+      usageScopeLocal:'本机全部',usageScopeAccount:'当前账号',usageScopeCli:'CLI',quotaWindowUsage:'周期用量',quotaWindowFullRef:'约 {full} 满额',quotaWindowBasis:'当前账号该额度周期内本机实测流经 Token；估算满额仅作同比例参考（不同模型与缓存折算权重不同）。',
       panelInlineReconnecting:'内嵌栏正在自动重连；此面板仍可查看统计。',
       panelRemoteHub:'远程 SSH/WSL 环境：内嵌栏不可用，此面板仍可正常查看完整统计。',
       panelDebugPortReady:'宿主未开启调试端口（已自动配置启动入口）；请完全退出并从快捷方式重开 Antigravity 以恢复内嵌栏，当前可在此面板查看统计。',
@@ -124,7 +124,7 @@ module.exports = function createDashboardI18n(initialLanguage) {
       language:'語言',switchLanguage:'Switch to English',languageSaveFailed:'語言設定暫時無法儲存，請再試一次。',checkUpdate:'檢查更新',reconnecting:'等待控制項重新連線',panelUnavailable:'統計面板暫時無法連線',invalidData:'統計資料格式不相容',
       usageToday:'今日用量',usageMonth:'本月用量',usageOpen:'檢視用量統計',
       panelSpeedTrend:'最近請求速率',panelSpeedTrendMeta:'最近 {n} 次請求',panelSpeedTrendWaiting:'等待更多請求…',panelSpeedAvgTag:'均值 {rate}',panelUsage14d:'近 14 天用量',panelUsage14dHint:'點擊檢視完整用量統計',panelUsageNew:'新增',
-      usageScopeLocal:'本機全部',usageScopeAccount:'目前帳號',quotaWindowUsage:'週期用量',quotaWindowFullRef:'約 {full} 滿額',quotaWindowBasis:'目前帳號此配額週期內本機實測流經 Token；預估滿額僅作等比例參考（不同模型與快取換算權重不同）。',
+      usageScopeLocal:'本機全部',usageScopeAccount:'目前帳號',usageScopeCli:'CLI',quotaWindowUsage:'週期用量',quotaWindowFullRef:'約 {full} 滿額',quotaWindowBasis:'目前帳號此配額週期內本機實測流經 Token；預估滿額僅作等比例參考（不同模型與快取換算權重不同）。',
       panelInlineReconnecting:'內嵌狀態列正在自動重新連線；此面板仍可檢視統計資料。',
       panelRemoteHub:'遠端 SSH/WSL 環境：內嵌狀態列不可用，此面板仍可檢視完整統計資料。',
       panelDebugPortReady:'宿主未開啟偵錯連接埠（已自動設定啟動捷徑）；請完全退出並由捷徑重開 Antigravity 以恢復內嵌狀態列，目前可在此面板檢視統計資料。',
@@ -282,7 +282,7 @@ module.exports = function createDashboardI18n(initialLanguage) {
     return {normalize,sync,choose,get value(){return current;},get error(){return error;},dispose(){disposed=true;}};
   }
   const SPEED_STYLES=['minimal','cat'];
-  const USAGE_SCOPES=['local','account'];
+  const USAGE_SCOPES=['local','account','cli'];
   const STRIP_MODES=['full','minimal'];
   const HIDEABLE_BAR_CHIPS=['speed','cache'];
   const BAR_PLACEMENTS=['inline','footer'];
@@ -417,7 +417,7 @@ module.exports = function createDashboardI18n(initialLanguage) {
   function quotaGroupKind(group) {
     const id=String(group?.id||''),name=String(group?.name||''),value=id+' '+name;
     if(/(?:^|[^a-z])argon(?:$|[^a-z])/i.test(value))return 'gemini-argon';
-    if(/gemini|hydrogen|carbon|neon|orchestrator/i.test(value))return 'gemini';
+    if(/gemini|hydrogen|carbon|neon|helium|orchestrator/i.test(value))return 'gemini';
     if(/claude|sonnet|opus|haiku|anthropic|gpt|openai/i.test(value)||/(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/i.test(value)||/^3p(?:$|[-_])/i.test(id))return '3p';
     return null;
   }

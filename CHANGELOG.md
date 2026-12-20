@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.32 — 2026-12-20
+
+- Fix duplicate model rows and missing list pricing after Antigravity dropped the version number from Gemini codename display names (`compat/pricing.cjs`, `compat/i18n.cjs`, `sidecars/panel/usage.mjs`):
+  - Merge unversioned Gemini codenames (`Gemini Neon`, `Gemini Hydrogen`, `Gemini Carbon`, `Gemini Argon`, `Gemini Helium`) with versioned (`Gemini 4 ...`), slug (`gemini-4-neon-high`, `gemini-neon-*`), and `Orchestrator (...)` variants into a single entry with concise codename labels (`Neon`, `Helium`, etc.) and official API pricing, while preserving generic tiers (`Gemini Flash`, `Gemini 3.8 Flash`, `Gemini Pro`) and keeping genuine multi-version codename conflicts distinct.
+  - Normalize cross-vendor hyphen, word-order, and date-stamp variants (`GPT-5.4` / `gpt-5.4`, `GPT-4o` / `gpt-4o`, `GPT-4.1` / `gpt-4.1`, `GPT-OSS 120B` / `gpt-oss-120b`, `o3-pro` / `o4-mini`, `Claude 5.5 Opus` / `Claude Opus 5.5` / `claude-sonnet-4-6-YYYYMMDD`, `Gemini 3.5 Flash-Lite` / `gemini-3.5-flash-lite`) so they never split rows or drop pricing.
+  - Recognize `Helium` in the Gemini quota family across `compat/pricing.cjs`, `compat/i18n.cjs`, and `sidecars/panel/usage.mjs`.
+- Add read-only Antigravity CLI transcript usage ingestion and a dedicated **CLI** scope tab in the usage dashboard (`sidecars/panel/cli-usage.mjs`, `sidecars/panel/usage-scopes.mjs`, `sidecars/panel/transcript.mjs`, `sidecars/panel/usage.mjs`, `sidecars/panel/usage-index.mjs`, `compat/usage-ui.cjs`), keeping CLI usage isolated from **Current account** and quota-window attribution while aggregating it into **All local** when present.
+- Add prompt-length banded pricing (`PROMPT_BAND_THRESHOLDS`, `promptBand`, `bandedTokenCost`) in `compat/pricing.cjs`, `cli/ledger.mjs`, `cli/report.mjs`, and `cli/lifecycle.py` so CLI `#usage` and `node cli/usage.mjs` report accurate estimated USD costs across long-context step-ups (`100K/200K/272K`) and date-based rate changes.
+- Add regression coverage in `sidecars/panel/tests/pricing.test.mjs`, `sidecars/panel/tests/cli-usage.test.mjs`, `sidecars/panel/tests/ui-browser.test.mjs`, `sidecars/panel/tests/quota-groups.test.mjs`, `cli/tests/usage.test.mjs`, and `tests/test_cli_lifecycle.py`.
+
 ## 0.9.31 — 2026-12-17
 
 - Stretch the Desktop side panel (`sidecars/panel/styles.css`) vertically to fill the aux pane viewport (while keeping the fixed `580px` height in standalone previews) and center it up to `960px` wide in wider panes (#43).

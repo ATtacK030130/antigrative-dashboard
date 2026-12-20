@@ -64,7 +64,9 @@ test('IDE usage keeps a separate ledger and source across collector restarts',as
  const store={identity:account,epoch:1,listConversations:async()=>[{id,modifiedAt:'one',status:'DONE'}],client:{trajectory:async()=>raw()}};
  const tracker=new DesktopUsage(store,ide);await tracker.sync();assert.equal((await tracker.snapshot({scope:'local'})).source,'ide-local');assert.equal((await tracker.snapshot({scope:'local'})).totalTokens,1100);
  assert.equal((await desktop.summary('all')).totalTokens,0);
- const restarted=new DesktopUsage(store,new UsageLedger(ide.directory,{source:'ide-local'}));await restarted.sync();assert.equal((await restarted.snapshot({scope:'local'})).totalTokens,1100);assert.equal((await restarted.snapshot({scope:'local'})).requests,1);
+ const restarted=new DesktopUsage(store,new UsageLedger(ide.directory,{source:'ide-local'}));
+ t.after(async()=>{tracker.dispose();restarted.dispose();await Promise.allSettled([ide._indexQueue,restarted.ledger._indexQueue]);});
+ await restarted.sync();assert.equal((await restarted.snapshot({scope:'local'})).totalTokens,1100);assert.equal((await restarted.snapshot({scope:'local'})).requests,1);
 });
 test('all-local scope aggregates across accounts + unauthenticated sessions, reconciles legacy duplicates, and computes active quota-window reference',async t=>{
   const ledger=await fixture(t),acctB=scope('account B'),cid3='33333333-3333-3333-3333-333333333333',cidDup='77777777-7777-7777-7777-777777777777';
@@ -542,7 +544,7 @@ test('retroactive cross-account duplicate reconciliation upgrades schema v2 cach
 
   const verifyDb=new DatabaseSync(join(ledger.directory,INDEX_FILENAME),{readOnly:true});
   try{
-    assert.equal(verifyDb.prepare("SELECT value FROM index_meta WHERE key='schema_version'").get()?.value,'3');
+    assert.equal(verifyDb.prepare("SELECT value FROM index_meta WHERE key='schema_version'").get()?.value,'4');
   }finally{verifyDb.close();}
 });
 

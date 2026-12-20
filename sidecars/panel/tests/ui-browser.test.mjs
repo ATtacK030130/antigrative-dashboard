@@ -105,7 +105,7 @@ test('font sync, scope switching and quota window reference render end-to-end in
   const id = '11111111-1111-1111-1111-111111111111';
   let prefs = { language: 'zh-CN', languageGuideDismissed: true, usageGuideDismissed: true, usageScope: 'local', revision: 1 };
   let panelTheme = { fontFamily: "'Fira Code'", mode: 'dark', dark: { background: '#1e1e1e' } };
-  let signedIn = true, activeAccount = 'acct-hash-1', servedAccount2 = 0, slowFullPoll = false, stressModels = false, billionSpeed = false, usageOnlyCalls = 0, integrationState = null, panelRecentTps = null;
+  let signedIn = true, cliAvailable = false, activeAccount = 'acct-hash-1', servedAccount2 = 0, slowFullPoll = false, stressModels = false, billionSpeed = false, usageOnlyCalls = 0, usageOpenCalls = 0, usageClosedCalls = 0, integrationState = null, panelRecentTps = null;
   const reset5h = new Date(Date.now() + 3 * 3600000).toISOString();
   const resetWk = new Date(Date.now() + 5 * 86400000).toISOString();
   const stressModelList = [
@@ -115,14 +115,39 @@ test('font sync, scope switching and quota window reference render end-to-end in
     'claude-opus-5.5-medium', 'gemini-flash', 'orchestrator-argon',
     'gemini-3.8-flash', 'gemini-3.8-flash-tiered', 'gpt-5.4-high', 'claude-sonnet-4.6',
     'Claude Sonnet 4.6 (Thinking)', 'Gemini 4 Neon (High)', 'Gemini 4 Neon (XHigh)',
+    'Gemini Neon (High)', 'Gemini Helium (High)', 'Gemini Helium (XHigh)',
     'Orchestrator (Neon)', 'GPT-OSS 120B (Medium)', 'claude-opus-4.5', 'gemini-3.5-pro',
     'gemini-3.5-flash', 'gpt-5.4-mini', 'o3-pro', 'deepseek-r1', 'qwen-3-coder', 'llama-4-maverick',
   ];
   const usageData = (overrideScope = null) => {
-    const scope = overrideScope === 'account' || overrideScope === 'local' ? overrideScope : prefs.usageScope;
-    const isLocal = scope !== 'account';
+    const requestedScope = overrideScope === 'account' || overrideScope === 'local' || overrideScope === 'cli' ? overrideScope : prefs.usageScope;
+    const scope = requestedScope === 'cli' && !cliAvailable ? 'local' : requestedScope;
+    const isLocal = scope === 'local';
+    const accountQuotaWindows = {
+      'gemini:5h': { observedTokens: 81100000, estimatedFullTokens: 644200000, requests: 40, usedFraction: 0.126 },
+      'gemini:weekly': { observedTokens: 129900000, estimatedFullTokens: 216200000, requests: 120, usedFraction: 0.601 },
+    };
+    if (scope === 'cli') {
+      return {
+        accountKey: 'cli-local',
+        activeAccountKey: signedIn ? activeAccount : null,
+        scope: 'cli',
+        requestedScope,
+        cliAvailable: true,
+        accountAvailable: signedIn,
+        accountsCount: 2,
+        timeZone: 'Asia/Shanghai',
+        today: '2026-11-16',
+        models: ['Gemini 4 Hydrogen'],
+        days: [{ date: '2026-11-16', models: { 'Gemini 4 Hydrogen': { uncached: 1000, cacheRead: 5000, cacheWrite: 0, output: 1000, total: 7000, requests: 4 } } }],
+        todayTokens: 7000, weekTokens: 7000, monthTokens: 7000, totalTokens: 7000,
+        requests: 4, firstDate: '2026-11-16', syncing: false, unknownRequests: 0, partialRequests: 0, unreadableFiles: 0,
+        quotaWindows: {},
+        accountQuotaWindows,
+      };
+    }
     if (!isLocal && !signedIn) {
-      return { accountKey: null, activeAccountKey: null, scope: 'account', accountAvailable: false, accountsCount: 2, timeZone: 'Asia/Shanghai', today: '2026-11-16', days: [], models: [], todayTokens: 0, weekTokens: 0, monthTokens: 0, totalTokens: 0, unknownRequests: 0, partialRequests: 0, unreadableFiles: 0, requests: 0, syncing: false, quotaWindows: {} };
+      return { accountKey: null, activeAccountKey: null, scope: 'account', requestedScope, cliAvailable, accountAvailable: false, accountsCount: 2, timeZone: 'Asia/Shanghai', today: '2026-11-16', days: [], models: [], todayTokens: 0, weekTokens: 0, monthTokens: 0, totalTokens: 0, unknownRequests: 0, partialRequests: 0, unreadableFiles: 0, requests: 0, syncing: false, quotaWindows: {}, accountQuotaWindows: {} };
     }
     const mult = isLocal ? 3 : (activeAccount === 'acct-hash-2' ? 2 : 1);
     if (stressModels) {
@@ -142,6 +167,8 @@ test('font sync, scope switching and quota window reference render end-to-end in
         accountKey: isLocal ? 'all-local' : activeAccount,
         activeAccountKey: signedIn ? activeAccount : null,
         scope: isLocal ? 'local' : 'account',
+        requestedScope,
+        cliAvailable,
         accountAvailable: signedIn,
         accountsCount: 2,
         timeZone: 'Asia/Shanghai',
@@ -150,10 +177,8 @@ test('font sync, scope switching and quota window reference render end-to-end in
         days,
         todayTokens: Math.round(totalTokens * 0.35), weekTokens: totalTokens, monthTokens: totalTokens, totalTokens,
         requests: totalReqs, firstDate: '2026-11-12', syncing: false, unknownRequests: 0, partialRequests: 0, unreadableFiles: 0,
-        quotaWindows: {
-          'gemini:5h': { observedTokens: 81100000, estimatedFullTokens: 644200000, requests: 40, usedFraction: 0.126 },
-          'gemini:weekly': { observedTokens: 129900000, estimatedFullTokens: 216200000, requests: 120, usedFraction: 0.601 },
-        },
+        quotaWindows: accountQuotaWindows,
+        accountQuotaWindows,
       };
     }
     if (signedIn && activeAccount === 'acct-hash-2') servedAccount2++;
@@ -161,6 +186,8 @@ test('font sync, scope switching and quota window reference render end-to-end in
       accountKey: isLocal ? 'all-local' : activeAccount,
       activeAccountKey: signedIn ? activeAccount : null,
       scope: isLocal ? 'local' : 'account',
+      requestedScope,
+      cliAvailable,
       accountAvailable: signedIn,
       accountsCount: 2,
       ...(isLocal ? {} : { unattributedRequests: 5 }),
@@ -170,10 +197,8 @@ test('font sync, scope switching and quota window reference render end-to-end in
       days: [{ date: '2026-11-16', models: { 'Gemini 4 Hydrogen': { uncached: 1000 * mult, cacheRead: 9000 * mult, cacheWrite: 0, output: 1000 * mult, total: 11000 * mult, requests: 10 * mult } } }],
       todayTokens: 11000 * mult, weekTokens: 11000 * mult, monthTokens: 11000 * mult, totalTokens: 11000 * mult,
       requests: 10 * mult, firstDate: '2026-11-16', syncing: false, unknownRequests: 0, partialRequests: 0, unreadableFiles: 0,
-      quotaWindows: {
-        'gemini:5h': { observedTokens: 81100000, estimatedFullTokens: 644200000, requests: 40, usedFraction: 0.126 },
-        'gemini:weekly': { observedTokens: 129900000, estimatedFullTokens: 216200000, requests: 120, usedFraction: 0.601 },
-      },
+      quotaWindows: accountQuotaWindows,
+      accountQuotaWindows,
     };
   };
   let staleError = null;
@@ -213,6 +238,7 @@ test('font sync, scope switching and quota window reference render end-to-end in
         if (input.force) p.set('force', '1');
         if (input.usageOnly) p.set('usageOnly', '1');
         if (input.usageScope) p.set('usageScope', input.usageScope);
+        if (input.usageOpen) p.set('usageOpen', '1');
         return (await fetch('/api/metrics?' + p)).json();
       },
       getPreferences: async () => (await fetch('/api/preferences')).json(),
@@ -242,6 +268,8 @@ test('font sync, scope switching and quota window reference render end-to-end in
     if (path === '/sidecar-panel') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(panelPageSource().replace('/preload.js', '/preload.js?sdk')); return; }
     if (path === '/api/metrics') {
       const isUsageOnly = reqUrl.searchParams.get('usageOnly') === '1';
+      if (reqUrl.searchParams.get('usageOpen') === '1') usageOpenCalls++;
+      else if (!isUsageOnly) usageClosedCalls++;
       if (isUsageOnly) usageOnlyCalls++;
       else if (slowFullPoll && reqUrl.searchParams.get('force') === '1') await new Promise(r => setTimeout(r, 5000));
       const scopeParam = reqUrl.searchParams.get('usageScope');
@@ -420,6 +448,9 @@ test('font sync, scope switching and quota window reference render end-to-end in
   assert.ok(updateFont.includes('Georgia'), 'update dialog should inherit host font: ' + updateFont);
   await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('update-close').click()`);
 
+  const usageOpenBeforeModal = usageOpenCalls;
+  assert.equal(usageOpenBeforeModal, 0, 'polling while usage dashboard is closed must not send usageOpen=1');
+  assert.ok(usageClosedCalls > 0, 'polling while closed should occur without usageOpen');
   // Usage dashboard modal inherits --pulse-font and supports scope toggle
   await evalJs(`() => {
     const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
@@ -434,12 +465,18 @@ test('font sync, scope switching and quota window reference render end-to-end in
   const localState = await evalJs(`() => {
     const ud = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard');
     const vs = ud.firstElementChild.shadowRoot;
+    const sc = vs.getElementById('scope-controls');
+    const cliBtn = vs.querySelector('[data-usage-scope="cli"]');
     return {
       font: getComputedStyle(vs.querySelector('.page')).fontFamily,
       subtitle: vs.getElementById('subtitle').textContent,
       total: vs.querySelector('#totals .value').textContent,
       localPressed: vs.querySelector('[data-usage-scope="local"]').getAttribute('aria-pressed'),
       actionWidths: [...vs.querySelectorAll('.actions button')].map(b => Math.round(b.getBoundingClientRect().width)),
+      cliHidden: cliBtn?.hidden === true,
+      cliDisabled: cliBtn?.disabled === true,
+      segN: sc.style.getPropertyValue('--n'),
+      segI: sc.style.getPropertyValue('--i'),
     };
   }`);
   assert.ok(localState.font.includes('Georgia'), 'usage modal inherits Georgia: ' + localState.font);
@@ -447,6 +484,12 @@ test('font sync, scope switching and quota window reference render end-to-end in
   assert.equal(localState.total, '33KToken');
   assert.equal(localState.localPressed, 'true');
   assert.deepEqual(localState.actionWidths, [32, 32, 32]);
+  assert.equal(localState.cliHidden, true, '2-state mode hides CLI scope button when cliAvailable=false');
+  assert.equal(localState.cliDisabled, true, '2-state mode disables CLI scope button when cliAvailable=false');
+  assert.equal(localState.segN, '2');
+  assert.equal(localState.segI, '0');
+  for (let i = 0; i < 80 && usageOpenCalls <= usageOpenBeforeModal; i++) await new Promise(r => setTimeout(r, 25));
+  assert.ok(usageOpenCalls > usageOpenBeforeModal, 'opening/polling usage dashboard should pass usageOpen=1');
 
   // Toggle to Current account: optimistic thumb/pressed flip < 50ms, usageOnly < 250ms even if slowFullPoll=true
   slowFullPoll = true;
@@ -540,6 +583,101 @@ test('font sync, scope switching and quota window reference render end-to-end in
     const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
     return vs.getElementById('usage-waiting').hidden === true && vs.querySelector('#totals .value')?.textContent === '33KToken';
   }`, 'local scope recovers while signed out');
+
+  // Dynamic 2-state -> 3-state (CLI appears) -> CLI scope -> graceful fallback (CLI disappears + focus recovery)
+  signedIn = true;
+  cliAvailable = true;
+  await waitUntil(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const cliBtn = vs.querySelector('[data-usage-scope="cli"]');
+    return cliBtn && cliBtn.hidden === false && cliBtn.disabled === false;
+  }`, 'CLI scope button dynamically appears when cliAvailable becomes true');
+  const threeStateLocal = await evalJs(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const sc = vs.getElementById('scope-controls');
+    const weekly = vs.querySelector('.metric-est');
+    return {
+      segN: sc.style.getPropertyValue('--n'),
+      segI: sc.style.getPropertyValue('--i'),
+      subtitle: vs.getElementById('subtitle').textContent,
+      introCopy: vs.getElementById('usage-intro-history').textContent,
+      weeklyVal: weekly.querySelector('.value').textContent,
+    };
+  }`);
+  assert.equal(threeStateLocal.segN, '3');
+  assert.equal(threeStateLocal.segI, '0');
+  assert.ok(threeStateLocal.subtitle.includes('桌面端 + CLI'), 'local subtitle reflects Desktop + CLI: ' + threeStateLocal.subtitle);
+  assert.ok(threeStateLocal.introCopy.includes('CLI'), 'intro mentions CLI only when cliAvailable=true');
+  assert.equal(threeStateLocal.weeklyVal, '—', 'local scope with CLI mixed must not fall back to All local rateFor(fam)');
+
+  await evalJs(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const cliBtn = vs.querySelector('[data-usage-scope="cli"]');
+    cliBtn.focus();
+    cliBtn.click();
+  }`);
+  await waitUntil(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    return vs.querySelector('#totals .value')?.textContent === '7KToken';
+  }`, 'CLI scope selected and loaded');
+  const cliState = await evalJs(`() => {
+    const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
+    const vs = sr.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const sc = vs.getElementById('scope-controls');
+    const weekly = vs.querySelector('.metric-est');
+    return {
+      segN: sc.style.getPropertyValue('--n'),
+      segI: sc.style.getPropertyValue('--i'),
+      activeScope: sc.dataset.activeScope,
+      cliPressed: vs.querySelector('[data-usage-scope="cli"]').getAttribute('aria-pressed'),
+      subtitle: vs.getElementById('subtitle').textContent,
+      weeklyVal: weekly.querySelector('.value').textContent,
+      weeklyTitle: weekly.title,
+      inlineFiveUsage: sr.getElementById('five-usage-value')?.textContent || '',
+    };
+  }`);
+  assert.equal(cliState.segN, '3');
+  assert.equal(cliState.segI, '2');
+  assert.equal(cliState.activeScope, 'cli');
+  assert.equal(cliState.cliPressed, 'true');
+  assert.equal(cliState.subtitle, '本机 Antigravity CLI');
+  assert.equal(cliState.weeklyVal, '—');
+  assert.equal(cliState.weeklyTitle, 'CLI 用量未关联账号，无法预测周额度。');
+  assert.ok(cliState.inlineFiveUsage.includes('81.1M'), 'inline quota card preserves accountQuotaWindows in CLI scope: ' + cliState.inlineFiveUsage);
+
+  // CLI disappears while CLI button holds focus -> graceful fallback to local (requestedScope='cli', scope='local') without discarding response
+  await evalJs(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    vs.querySelector('[data-usage-scope="cli"]').focus();
+  }`);
+  cliAvailable = false;
+  await waitUntil(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const cliBtn = vs.querySelector('[data-usage-scope="cli"]');
+    return cliBtn.hidden === true && vs.querySelector('#totals .value')?.textContent === '33KToken';
+  }`, 'CLI fallback smoothly returns to 2-state local view');
+  const fallbackState = await evalJs(`() => {
+    const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
+    const sc = vs.getElementById('scope-controls');
+    const cliBtn = vs.querySelector('[data-usage-scope="cli"]');
+    return {
+      segN: sc.style.getPropertyValue('--n'),
+      segI: sc.style.getPropertyValue('--i'),
+      activeScope: sc.dataset.activeScope,
+      cliHidden: cliBtn.hidden,
+      cliDisabled: cliBtn.disabled,
+      subtitle: vs.getElementById('subtitle').textContent,
+      focusedScope: vs.activeElement?.dataset?.usageScope || null,
+    };
+  }`);
+  assert.equal(fallbackState.segN, '2');
+  assert.equal(fallbackState.segI, '0');
+  assert.equal(fallbackState.activeScope, 'local');
+  assert.equal(fallbackState.cliHidden, true);
+  assert.equal(fallbackState.cliDisabled, true);
+  assert.ok(fallbackState.subtitle.includes('全部流经统计'));
+  assert.equal(fallbackState.focusedScope, 'local', 'focus moves off hidden CLI button onto active scope button');
+  prefs.usageScope = 'local';
   await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('close').click()`);
 
   // Verify IDE setMarkup allowlist & compact sticky-header Usage Details layout with 16 models at 1280x800
@@ -577,7 +715,7 @@ test('font sync, scope switching and quota window reference render end-to-end in
     return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
   }`);
 
-  const expectedMergedStressCount = 18;
+  const expectedMergedStressCount = 19;
   await evalJs(`() => document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('details-tab').click()`);
   await waitUntil(`() => {
     const vs = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('usage-dashboard').firstElementChild.shadowRoot;
@@ -642,7 +780,10 @@ test('font sync, scope switching and quota window reference render end-to-end in
   assert.ok(/^\$[\d,]+\.\d{2,3}$/.test(tierMergeCheck.flashCost), 'Priced model should show USD estimate: ' + tierMergeCheck.flashCost);
   assert.equal(tierMergeCheck.deepseekCost, '—', 'Unpriced model should show em-dash');
   assert.ok(tierMergeCheck.legendLabels.includes('Carbon'), 'Carbon high+medium+orchestrator should merge into concise Carbon label');
-  assert.ok(tierMergeCheck.legendLabels.includes('Neon'), 'Neon (High)+(XHigh)+Orchestrator (Neon) should merge into concise Neon label');
+  assert.ok(tierMergeCheck.legendLabels.includes('Neon'), 'Neon (High)+(XHigh)+Gemini Neon+Orchestrator (Neon) should merge into concise Neon label');
+  assert.equal(tierMergeCheck.legendLabels.includes('Gemini Neon'), false, 'Unversioned Gemini Neon must merge into Neon instead of duplicating');
+  assert.ok(tierMergeCheck.legendLabels.includes('Helium'), 'Gemini Helium tiers should merge into concise Helium label');
+  assert.equal(tierMergeCheck.legendLabels.includes('Gemini Helium'), false, 'Gemini Helium should display concise Helium label');
   assert.ok(tierMergeCheck.legendLabels.includes('Hydrogen'), 'Hydrogen xhigh+orchestrator should merge into concise Hydrogen label');
   assert.ok(tierMergeCheck.legendLabels.includes('Argon'), 'Argon high+medium+orchestrator should merge into concise Argon label');
   assert.equal(tierMergeCheck.legendLabels.some(l => /orchestrator/i.test(l)), false, 'Orchestrator variants should merge into their corresponding models');
@@ -1072,10 +1213,32 @@ test('font sync, scope switching and quota window reference render end-to-end in
     const ice = sr?.querySelector('svg.iceberg'), punch = sr?.querySelector('svg.punch');
     return Boolean(ice && punch && ice.getBoundingClientRect().height > 0 && punch.getBoundingClientRect().height > 0);
   }`, 'sidecar usage details renders iceberg and punch card charts');
-  const usageOnlyBefore = usageOnlyCalls;
+  const usageOnlyBefore = usageOnlyCalls, panelOpenBefore = usageOpenCalls;
   await evalJs(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('[data-usage-scope="account"]').click()`);
   await waitUntil(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('[data-usage-scope="account"]')?.getAttribute('aria-pressed') === 'true'`, 'sidecar usage scope switched to account');
   assert.ok(usageOnlyCalls > usageOnlyBefore, 'sidecar usage scope switch should request usageOnly=1');
+  for (let i = 0; i < 80 && usageOpenCalls <= panelOpenBefore; i++) await new Promise(r => setTimeout(r, 25));
+  assert.ok(usageOpenCalls > panelOpenBefore, 'sidecar panel should pass usageOpen=1 while usage dashboard is open');
+
+  // Sidecar panel: 3-state CLI scope switch preserves panel account quota usage & handles CLI fallback
+  cliAvailable = true;
+  await waitUntil(`() => {
+    const sr = document.getElementById('usage-dashboard')?.firstElementChild?.shadowRoot;
+    const cliBtn = sr?.querySelector('[data-usage-scope="cli"]');
+    return Boolean(cliBtn && cliBtn.hidden === false && cliBtn.disabled === false);
+  }`, 'sidecar panel shows CLI scope button when cliAvailable=true');
+  await evalJs(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.querySelector('[data-usage-scope="cli"]').click()`);
+  await waitUntil(`() => {
+    const sr = document.getElementById('usage-dashboard')?.firstElementChild?.shadowRoot;
+    return sr?.getElementById('scope-controls')?.dataset.activeScope === 'cli' && sr?.querySelector('#totals .value')?.textContent === '7KToken';
+  }`, 'sidecar panel switches to CLI scope');
+  const panelCliQuota = await evalJs(`() => document.getElementById('five-usage-value')?.textContent || ''`);
+  assert.ok(panelCliQuota.includes('81.1M'), 'sidecar panel quota card keeps accountQuotaWindows in CLI scope: ' + panelCliQuota);
+  cliAvailable = false;
+  await waitUntil(`() => {
+    const sr = document.getElementById('usage-dashboard')?.firstElementChild?.shadowRoot;
+    return sr?.getElementById('scope-controls')?.dataset.activeScope === 'local' && sr?.querySelector('[data-usage-scope="cli"]')?.hidden === true;
+  }`, 'sidecar panel falls back from CLI to local when cliAvailable flips false');
   await evalJs(`() => document.getElementById('usage-dashboard').firstElementChild.shadowRoot.getElementById('close').click()`);
   await waitUntil(`() => !document.getElementById('usage-dashboard').open`, 'sidecar usage dashboard closes');
   await cdp.command('Emulation.clearDeviceMetricsOverride');
