@@ -117,8 +117,10 @@ electron_1.contextBridge.exposeInMainWorld("agPulseHost", {{
     verified, new_base = archive(result)
     for name, entry in walk(verified):
         value = result[new_base+int(entry['offset']):new_base+int(entry['offset'])+entry['size']]
-        assert value == bodies[name]
-        if 'integrity' in entry: assert hashlib.sha256(value).hexdigest()==entry['integrity']['hash']
+        if value != bodies[name]:
+            raise RuntimeError(f'Rebuilt ASAR entry mismatch: {name}')
+        if 'integrity' in entry and hashlib.sha256(value).hexdigest()!=entry['integrity']['hash']:
+            raise RuntimeError(f'Rebuilt ASAR integrity mismatch: {name}')
     return result
 
 def main():
@@ -134,7 +136,8 @@ def main():
         if hashlib.sha256(current).hexdigest()!=note['patchedSha256']:
             raise RuntimeError('The app changed after patching; refusing to overwrite newer app files.')
         original=(args.restore/'app.asar').read_bytes()
-        assert hashlib.sha256(original).hexdigest()==note['originalSha256']
+        if hashlib.sha256(original).hexdigest()!=note['originalSha256']:
+            raise RuntimeError('Backup archive SHA-256 mismatch; refusing to restore corrupted backup.')
         APP.write_bytes(original)
         print('Restored original Antigravity archive.')
         return
@@ -160,7 +163,8 @@ def main():
         'appVersion':app_version},indent=2),encoding='utf-8')
     try:
         APP.write_bytes(patched)
-        assert APP.read_bytes()==patched
+        if APP.read_bytes()!=patched:
+            raise RuntimeError('Written app.asar verification failed.')
     except Exception:
         APP.write_bytes(current)
         raise

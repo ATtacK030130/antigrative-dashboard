@@ -224,16 +224,50 @@ def parse_lnk(path):
     return {'target': target, **strings}
 
 
+_LOOPBACK_DEBUG_ADDRESSES = frozenset({'127.0.0.1', '::1', '[::1]', 'localhost'})
+
+
 def _tokenize_args(args_text):
     return re.findall(r'"[^"]*"|\S+', args_text or '')
 
 
-def has_debug_flags(args_text):
-    """Return (has_port, has_address) for parsed CLI arguments."""
+def _parse_debug_flags(args_text):
     clean = [token.strip('"\'') for token in _tokenize_args(args_text)]
-    has_port = any(item == '--remote-debugging-port' or item.startswith('--remote-debugging-port=') for item in clean)
-    has_address = any(item == '--remote-debugging-address' or item.startswith('--remote-debugging-address=') for item in clean)
-    return has_port, has_address
+    if '--' in clean:
+        clean = clean[:clean.index('--')]
+    has_port = False
+    addresses = []
+    i = 0
+    while i < len(clean):
+        item = clean[i]
+        if item == '--remote-debugging-port' or item.startswith('--remote-debugging-port='):
+            has_port = True
+        elif item.startswith('--remote-debugging-address='):
+            addresses.append(item.split('=', 1)[1].strip().lower())
+        elif item == '--remote-debugging-address':
+            if i + 1 < len(clean) and not clean[i + 1].startswith('-'):
+                addresses.append(clean[i + 1].strip().lower())
+                i += 1
+            else:
+                addresses.append('')
+        i += 1
+    has_address = bool(addresses)
+    address_loopback = has_address and all(addr in _LOOPBACK_DEBUG_ADDRESSES for addr in addresses)
+    return has_port, has_address, address_loopback
+
+
+def _exec_has_loopback_debug(line):
+    match = re.match(r'^\s*Exec\s*=\s*(.+)$', line or '')
+    if not match:
+        return False
+    has_port, has_address, address_loopback = _parse_debug_flags(match.group(1))
+    return has_port and has_address and address_loopback
+
+
+def has_debug_flags(args_text):
+    """Return (has_port, has_loopback_address) for parsed CLI arguments."""
+    has_port, has_address, address_loopback = _parse_debug_flags(args_text)
+    return has_port, has_address and address_loopback
 
 
 _PROXY_LAUNCHER_TARGETS = frozenset({'antigravityproxy.exe', 'antigravitylauncher.exe'})
@@ -272,7 +306,9 @@ def merge_debug_arguments(args_text):
     """Add missing loopback CDP flags without clobbering existing args or '--'."""
     tokens = _tokenize_args(args_text)
     clean = [token.strip('"\'') for token in tokens]
-    has_port, has_address = has_debug_flags(args_text)
+    has_port, has_address, address_loopback = _parse_debug_flags(args_text)
+    if has_address and not address_loopback:
+        return args_text or '', []
     added = []
     if not has_port:
         added.append(DEBUG_PORT_FLAG)
@@ -501,13 +537,20 @@ def merge_desktop_entry(text):
         match = re.match(r'^(\s*Exec\s*=\s*)(.+)$', line)
         if match:
             prefix, rhs = match.group(1), match.group(2).rstrip()
-            if '--remote-debugging-port' not in rhs:
-                field = re.search(r'(\s+%[fFuUdDnNickvm])', rhs)
-                flags = f'{DEBUG_PORT_FLAG} {DEBUG_ADDRESS_FLAG}'
-                if field:
-                    rhs = rhs[:field.start()] + ' ' + flags + rhs[field.start():]
-                else:
-                    rhs = f'{rhs} {flags}'
+            has_port, has_address, address_loopback = _parse_debug_flags(rhs)
+            if not (has_address and not address_loopback):
+                added = []
+                if not has_port:
+                    added.append(DEBUG_PORT_FLAG)
+                if not has_address:
+                    added.append(DEBUG_ADDRESS_FLAG)
+                if added:
+                    field = re.search(r'(\s+%[fFuUdDnNickvm])', rhs)
+                    flags = ' '.join(added)
+                    if field:
+                        rhs = rhs[:field.start()] + ' ' + flags + rhs[field.start():]
+                    else:
+                        rhs = f'{rhs} {flags}'
             out.append(prefix + rhs)
             continue
         out.append(line)
@@ -840,7 +883,7 @@ def inspect_desktop_launch(platform=None, home=None, local=None, env=None, known
         except OSError:
             return {'configured': False, 'supported': True, 'entrypoints': []}
         exec_lines = [line for line in content.splitlines() if re.match(r'^\s*Exec\s*=', line)]
-        configured = bool(exec_lines) and all('--remote-debugging-port' in line for line in exec_lines)
+        configured = bool(exec_lines) and all(_exec_has_loopback_debug(line) for line in exec_lines)
         return {'configured': configured, 'supported': True, 'entrypoints': [str(user_file)]}
     if platform == 'darwin':
         bundle = _macos_launcher_bundle(home)
@@ -900,7 +943,7 @@ def configure_desktop_launch(platform=None, home=None, local=None, env=None, man
             existing_text = user_file.read_text(encoding='utf-8', errors='replace')
             if DESKTOP_MANAGED_MARKER not in existing_text:
                 exec_lines = [line for line in existing_text.splitlines() if re.match(r'^\s*Exec\s*=', line)]
-                configured = bool(exec_lines) and all('--remote-debugging-port' in line for line in exec_lines)
+                configured = bool(exec_lines) and all(_exec_has_loopback_debug(line) for line in exec_lines)
                 return {'configured': configured, 'supported': True, 'entrypoints': [str(user_file)]}, managed_state
             source = existing_text
         else:

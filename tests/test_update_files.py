@@ -240,6 +240,15 @@ class FileUpdateTests(unittest.TestCase):
             else:
                 linked.unlink()
 
+    def test_stage_archive_rejects_mixed_case_private_directories(self):
+        import zipfile
+        archive = self.home / 'mixed-case.zip'
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            bundle.writestr('antigrative-dashboard/plugin.json', json.dumps({'name': 'antigravity-pulse', 'version': '0.9.99'}))
+            bundle.writestr('antigrative-dashboard/sidecars/panel/Data/leak.json', '{}')
+        with self.assertRaisesRegex(ValueError, 'private runtime data'):
+            worker.stage_archive(archive, self.home / 'stage-mixed', '0.9.99')
+
 
 if __name__ == '__main__':
     unittest.main()

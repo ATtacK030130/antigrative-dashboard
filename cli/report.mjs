@@ -1,7 +1,7 @@
 // Usage details shown by the #usage hook and by `node cli/usage.mjs`.
 import { createRequire } from 'node:module';
 import { dataDir, load, loadAll, stats, dayKey, bucket } from './ledger.mjs';
-import { conversationKey, compact, percentage, money, duration, countdown, cacheRate } from './metrics.mjs';
+import { cleanText, conversationKey, compact, percentage, money, duration, countdown, cacheRate } from './metrics.mjs';
 import { displayWidth, truncate, groupQuotas, quotaCode } from './render.mjs';
 import { savedLanguage, TRIGGERS, toAscii, asciiGlyphs } from './common.mjs';
 
@@ -175,7 +175,7 @@ export function renderReport(report, { language = 'en', color = false, ascii = f
   if (!report.hasData) lines.push(w.none);
   else if (!conversation) lines.push(w.missing);
   else {
-    lines.push(c(`${report.isCurrent ? w.current : w.recent}`, 39, true) + dim(` · ${truncate(conversation.model || '--', 32)}`));
+    lines.push(c(`${report.isCurrent ? w.current : w.recent}`, 39, true) + dim(` · ${truncate(cleanText(conversation.model || '', 120) || '--', 32)}`));
     const totals = conversation.totals || {};
     const sum = totals.input !== null && totals.input !== undefined && totals.output !== null && totals.output !== undefined ? totals.input + totals.output : null;
     lines.push(row(w.tokens, `↑${c(compact(totals.input ?? null), 39, true)} · ↓${c(compact(totals.output ?? null), 39, true)}${sum !== null ? dim(` · ${w.total} ${compact(sum)}`) : ''}`));
@@ -220,13 +220,13 @@ export function renderReport(report, { language = 'en', color = false, ascii = f
       const statsMap = report.ranges.week.modelStats || {};
       const cacheCol = displayWidth(w.cache) + 6;
       for (const [model, value] of models) {
-        const share = value / all * 100, filled = Math.round(share / 10);
+        const share = value / all * 100, filled = Math.min(10, Math.max(0, Math.round(share / 10) || 0));
         const stat = own(statsMap, model);
         const hitText = percentage(stat?.cacheRate ?? null, 0);
         const est = positiveCost(stat?.estimatedCost);
         const estText = est !== null ? c(money(est, true), 33) : dim('--');
         const cacheCell = pad(`${dim(w.cache)} ${c(hitText, 35)}`, cacheCol);
-        lines.push(`  ${pad(truncate(model, 26), 27)}${pad(compact(value), 7)}${c('█'.repeat(filled), 36)}${dim('░'.repeat(10 - filled))} ${pad(percentage(share, 0), 5)} ${cacheCell} ${estText}`);
+        lines.push(`  ${pad(truncate(cleanText(model, 120) || '--', 26), 27)}${pad(compact(value), 7)}${c('█'.repeat(filled), 36)}${dim('░'.repeat(10 - filled))} ${pad(percentage(share, 0), 5)} ${cacheCell} ${estText}`);
       }
     }
   }
@@ -240,7 +240,7 @@ export function renderReport(report, { language = 'en', color = false, ascii = f
         const value = quota.disabled ? w.disabled : percentage(quota.remaining);
         return `${quota.window ? quota.window + ' ' : ''}${c(value, code, true)}${!quota.disabled && quota.remaining !== null && quota.remaining < 30 ? c(' !', code, true) : ''}${reset ? dim(` ↻${reset}`) : ''}`;
       });
-      lines.push(`  ${pad(c(group.name, group.code, true), 12)}${windows.join(dim(' · '))}`);
+      lines.push(`  ${pad(c(cleanText(group.name, 64) || '--', group.code, true), 12)}${windows.join(dim(' · '))}`);
     }
   }
   lines.push('', dim(w.footer));

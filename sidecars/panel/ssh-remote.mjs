@@ -47,12 +47,9 @@ const SAFE_SSH_OPTIONS = new Set([
   'identitiesonly',
   'proxyjump',
   'stricthostkeychecking',
-  'userknownhostsfile',
-  'globalknownhostsfile',
   'preferredauthentications',
   'pubkeyauthentication',
   'addkeystoagent',
-  'forwardagent',
   'addressfamily',
   'ipqos',
   'certificatefile',
@@ -172,6 +169,10 @@ function parseSafeSshOption(rawOption) {
   if (lower === 'user') return validSshUser(value) ? `${key}=${value}` : null;
   if (lower === 'hostname') return validSshDestination(value) ? `${key}=${value}` : null;
   if (lower === 'proxyjump') return validSshJump(value) ? `${key}=${value}` : null;
+  if (lower === 'stricthostkeychecking') {
+    const normalized = value.toLowerCase();
+    return normalized === 'yes' || normalized === 'accept-new' ? `${key}=${normalized}` : null;
+  }
   return `${key}=${value}`;
 }
 
@@ -214,8 +215,6 @@ export function parseSshTunnelCommand(commandLine, pid = null) {
             if (validSshUser(arg)) forwardedArgs.push('-l', arg.trim());
           } else if (flag === 'i') {
             if (validSshPath(arg)) forwardedArgs.push('-i', arg.trim());
-          } else if (flag === 'F') {
-            if (validSshPath(arg)) forwardedArgs.push('-F', arg.trim());
           } else if (flag === 'J') {
             if (validSshJump(arg)) forwardedArgs.push('-J', arg.trim());
           } else if (flag === 'o') {
@@ -248,7 +247,7 @@ export function parseSshTunnelCommand(commandLine, pid = null) {
 export async function discoverLocalSshTunnels({ platform = process.platform, run = exec, uid = process.getuid?.() } = {}) {
   const rows = [];
   if (platform === 'win32') {
-    const script = "Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress";
+    const script = "$me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $me } | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress";
     try {
       const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
         windowsHide: true,
@@ -405,14 +404,35 @@ export const REMOTE_DISCOVERY_SCRIPT = [
   'exit 0',
 ].join('\n');
 
-export function resolveSshBinary(preferredExecutable = null, { exists = existsSync } = {}) {
+function isTrustedSshPath(candidate, platform = process.platform, env = process.env) {
+  if (typeof candidate !== 'string') return false;
+  const trimmed = candidate.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return false;
+  if (platform === 'win32') {
+    const normalized = trimmed.replace(/\//g, '\\').toLowerCase();
+    if (normalized.includes('..\\') || normalized.endsWith('\\..')) return false;
+    const sysRoot = String(env?.SystemRoot || 'C:\\Windows').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const programFiles = String(env?.ProgramFiles || 'C:\\Program Files').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const trusted = new Set([
+      `${sysRoot}\\system32\\openssh\\ssh.exe`,
+      `${programFiles}\\openssh\\ssh.exe`,
+      `${programFiles}\\git\\usr\\bin\\ssh.exe`,
+      `${programFiles}\\git\\bin\\ssh.exe`,
+    ]);
+    return trusted.has(normalized);
+  }
+  const trusted = new Set(['/usr/bin/ssh', '/bin/ssh', '/usr/local/bin/ssh', '/opt/homebrew/bin/ssh']);
+  return trusted.has(trimmed);
+}
+
+export function resolveSshBinary(preferredExecutable = null, { exists = existsSync, platform = process.platform, env = process.env } = {}) {
   if (typeof preferredExecutable === 'string' && preferredExecutable.trim()) {
     const trimmed = preferredExecutable.trim();
-    if (SSH_EXECUTABLE.test(executableBase(trimmed)) && /[\\/]/.test(trimmed) && exists(trimmed)) {
+    if (SSH_EXECUTABLE.test(executableBase(trimmed)) && isTrustedSshPath(trimmed, platform, env) && exists(trimmed)) {
       return trimmed;
     }
   }
-  return process.platform === 'win32' ? 'ssh.exe' : 'ssh';
+  return platform === 'win32' ? 'ssh.exe' : 'ssh';
 }
 
 export function buildRemoteProbeArgs(target) {
@@ -428,6 +448,10 @@ export function buildRemoteProbeArgs(target) {
     '-o', 'PasswordAuthentication=no',
     '-o', 'ControlMaster=no',
     '-o', 'ControlPath=none',
+    '-o', 'ForwardAgent=no',
+    '-o', 'ForwardX11=no',
+    '-o', 'ClearAllForwardings=yes',
+    '-o', 'PermitLocalCommand=no',
   ];
   if (validSshUser(target.user)) args.push('-l', target.user.trim());
   if (validPort(target.port)) args.push('-p', String(target.port));
@@ -438,7 +462,7 @@ export function buildRemoteProbeArgs(target) {
       if (typeof flag !== 'string' || typeof val !== 'string') continue;
       if (flag === '-p' && validPort(Number(val))) args.push('-p', String(Number(val)));
       else if (flag === '-l' && validSshUser(val)) args.push('-l', val);
-      else if ((flag === '-i' || flag === '-F') && validSshPath(val)) args.push(flag, val);
+      else if (flag === '-i' && validSshPath(val)) args.push(flag, val);
       else if (flag === '-J' && validSshJump(val)) args.push('-J', val);
       else if (flag === '-o') {
         const safeOpt = parseSafeSshOption(val);
@@ -517,10 +541,33 @@ export function parseRemoteSshDiscovery(stdout) {
   }
 
   const daemonFiles = [];
-  const blockPattern = /^===AGP_FILE:([^\r\n=]+)===\r?\n([\s\S]*?)\r?\n===AGP_END===\r?$/gm;
-  for (const match of daemonSection.matchAll(blockPattern)) {
-    const file = match[1].trim();
-    const body = match[2].trim();
+  const fileBlocks = [];
+  let activeFile = null;
+  let activeLines = [];
+  let activeBytes = 0;
+  for (const rawLine of daemonSection.split(/\r?\n/)) {
+    const header = rawLine.match(/^===AGP_FILE:([^\r\n=]+)===$/);
+    if (header) {
+      activeFile = header[1].trim();
+      activeLines = [];
+      activeBytes = 0;
+      continue;
+    }
+    if (rawLine === '===AGP_END===') {
+      if (activeFile !== null && activeBytes <= 16384) {
+        fileBlocks.push({ file: activeFile, body: activeLines.join('\n').trim() });
+      }
+      activeFile = null;
+      activeLines = [];
+      activeBytes = 0;
+      continue;
+    }
+    if (activeFile !== null) {
+      activeBytes += rawLine.length + 1;
+      if (activeBytes <= 16384) activeLines.push(rawLine);
+    }
+  }
+  for (const { file, body } of fileBlocks) {
     if (!DAEMON_FILE_NAME.test(file) || !body || body.length > 16384) continue;
     try {
       const data = JSON.parse(body.replace(/^\uFEFF/, ''));

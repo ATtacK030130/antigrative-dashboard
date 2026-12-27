@@ -17,6 +17,7 @@ import {
   parseSshRemoteAuthority,
   parseSshTunnelCommand,
   probeRemoteSshHost,
+  resolveSshBinary,
 } from '../ssh-remote.mjs';
 import { RuntimeUi } from '../../../compat/runtime-ui.mjs';
 
@@ -437,4 +438,33 @@ test('RuntimeUi forwards targetContext metadata to snapshot so local and SSH win
     });
   }
   assert.deepEqual(seen.map(item => item.port), [5000, 41234]);
+});
+
+test('resolveSshBinary rejects untrusted paths, probe args harden SSH defaults, and daemon parsing is linear', () => {
+  assert.equal(resolveSshBinary('/tmp/ssh', { exists: () => true, platform: 'linux' }), 'ssh');
+  assert.equal(resolveSshBinary('./ssh', { exists: () => true, platform: 'linux' }), 'ssh');
+  assert.equal(resolveSshBinary('/usr/bin/ssh', { exists: () => true, platform: 'linux' }), '/usr/bin/ssh');
+  assert.equal(resolveSshBinary('C:\\Users\\other\\ssh.exe', { exists: () => true, platform: 'win32' }), 'ssh.exe');
+  assert.equal(resolveSshBinary('C:\\Windows\\System32\\OpenSSH\\ssh.exe', { exists: () => true, platform: 'win32' }), 'C:\\Windows\\System32\\OpenSSH\\ssh.exe');
+
+  const parsed = parseSshTunnelCommand('ssh -D 127.0.0.1:1080 -F /tmp/evil_cfg -o ForwardAgent=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new -- dev-box sh -s', 123);
+  assert.deepEqual(parsed.forwardedArgs, ['-o', 'StrictHostKeyChecking=accept-new']);
+
+  const args = buildRemoteProbeArgs({
+    destination: 'dev-box',
+    forwardedArgs: ['-F', '/tmp/evil_cfg', '-o', 'ForwardAgent=yes', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null'],
+  });
+  assert.ok(args.includes('ForwardAgent=no'));
+  assert.ok(args.includes('ForwardX11=no'));
+  assert.ok(args.includes('ClearAllForwardings=yes'));
+  assert.ok(args.includes('PermitLocalCommand=no'));
+  assert.equal(args.includes('-F'), false);
+  assert.equal(args.some(a => /ForwardAgent=yes|StrictHostKeyChecking=no|UserKnownHostsFile/i.test(a)), false);
+
+  // Pathological unclosed ===AGP_FILE: headers must parse in linear time without ReDoS.
+  const pathological = '===AGP_PS===\n===AGP_DAEMON===\n' + '===AGP_FILE:ls_a.json===\n'.repeat(20000) + '===AGP_LOGS===\n';
+  const start = Date.now();
+  const discovery = parseRemoteSshDiscovery(pathological);
+  assert.equal(discovery.daemonFiles.length, 0);
+  assert.ok(Date.now() - start < 2000, 'daemon block parsing must stay linear');
 });

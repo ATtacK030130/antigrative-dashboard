@@ -54,7 +54,7 @@ export function groupQuotas(quotas, model, week) {
   const known = quotaGroups(week), groups = new Map();
   for (const quota of quotas) {
     const keyId = quota.bucketId !== undefined ? quota.bucketId : quota.id;
-    const mapping = known[keyId];
+    const mapping = Object.hasOwn(known, keyId) ? known[keyId] : null;
     const [id, name, window, code] = mapping || [quota.id, quota.id, null, 36];
     const mapKey = (mapping ? 'family:' : 'bucket:') + id;
     if (!groups.has(mapKey)) groups.set(mapKey, { id, name, code, known: !!mapping, windows: [] });

@@ -66,7 +66,10 @@ def data_path(home):
 
 def regular(path):
     # Includes Windows junctions (is_symlink alone does not cover them).
-    if path.is_symlink() or (path.exists() and path.resolve() != path.absolute()):
+    target = path
+    while not target.is_symlink() and not target.exists() and target != target.parent:
+        target = target.parent
+    if target.is_symlink() or (target.exists() and target.resolve() != target.absolute()):
         raise RuntimeError('CLI installation paths must not contain symlinks or junctions.')
 
 
@@ -130,7 +133,7 @@ def windows_shim(node, root, script, language=None):
     Returns (path, body) or None when the paths cannot be expressed safely, in
     which case the PowerShell encoded transport is used instead."""
     node = str(node)
-    if not node.isascii() or any(char in node for char in '%"\r\n\x00'):
+    if not node.isascii() or any(char in node for char in '%"!\r\n\x00'):
         return None
     target = (root if hasattr(root, 'joinpath') else Path(root)) / (Path(script).stem + '.cmd')
     if not SAFE_CMD_PATH.match(str(target)):

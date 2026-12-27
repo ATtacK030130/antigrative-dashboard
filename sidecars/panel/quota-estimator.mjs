@@ -4,7 +4,7 @@
 // 3. Cross-cycle Empirical Bayes shrinkage with automatic regime-shift bypass for official quota changes
 // 4. Primary estimation in equivalent API USD cost space (Δcost / Δu) when priced coverage >= 95%,
 //    with seamless token-space fallback for unpriced/unknown models and legacy calibration state.
-import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -449,16 +449,17 @@ export class QuotaEstimator {
     this.saving = (async () => {
       try {
         if (createDir) {
-          await mkdir(this.directory, { recursive: true });
+          await mkdir(this.directory, { recursive: true, mode: 0o700 });
         } else {
           const info = await stat(this.directory).catch(() => null);
           if (!info?.isDirectory()) return;
         }
-        await writeFile(tmp, payload, 'utf8');
+        await writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
         await rename(tmp, file);
       } catch {
         // Best-effort calibration persistence must never break usage summaries.
       } finally {
+        await unlink(tmp).catch(() => {});
         this.saving = null;
         if (this.dirty && !this.disposed) this.scheduleSave();
       }

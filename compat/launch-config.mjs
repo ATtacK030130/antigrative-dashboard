@@ -219,12 +219,44 @@ function stripQuotes(token) {
   return token.replace(/^["']|["']$/g, '');
 }
 
+const LOOPBACK_DEBUG_ADDRESSES = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
+
+function parseDebugFlags(argsText) {
+  let clean = tokenizeArgs(argsText).map(stripQuotes);
+  const ddIndex = clean.indexOf('--');
+  if (ddIndex >= 0) clean = clean.slice(0, ddIndex);
+  let hasPort = false;
+  const addresses = [];
+  for (let i = 0; i < clean.length; i++) {
+    const item = clean[i];
+    if (item === '--remote-debugging-port' || item.startsWith('--remote-debugging-port=')) {
+      hasPort = true;
+    } else if (item.startsWith('--remote-debugging-address=')) {
+      addresses.push(item.slice('--remote-debugging-address='.length).trim().toLowerCase());
+    } else if (item === '--remote-debugging-address') {
+      if (i + 1 < clean.length && !clean[i + 1].startsWith('-')) {
+        addresses.push(clean[i + 1].trim().toLowerCase());
+        i++;
+      } else {
+        addresses.push('');
+      }
+    }
+  }
+  const hasAddress = addresses.length > 0;
+  const addressLoopback = hasAddress && addresses.every(addr => LOOPBACK_DEBUG_ADDRESSES.has(addr));
+  return { hasPort, hasAddress, addressLoopback };
+}
+
+function execHasLoopbackDebug(line) {
+  const match = String(line || '').match(/^\s*Exec\s*=\s*(.+)$/);
+  if (!match) return false;
+  const { hasPort, hasAddress, addressLoopback } = parseDebugFlags(match[1]);
+  return hasPort && hasAddress && addressLoopback;
+}
+
 export function hasDebugFlags(argsText) {
-  const clean = tokenizeArgs(argsText).map(stripQuotes);
-  return {
-    hasPort: clean.some(item => item === '--remote-debugging-port' || item.startsWith('--remote-debugging-port=')),
-    hasAddress: clean.some(item => item === '--remote-debugging-address' || item.startsWith('--remote-debugging-address=')),
-  };
+  const { hasPort, hasAddress, addressLoopback } = parseDebugFlags(argsText);
+  return { hasPort, hasAddress: hasAddress && addressLoopback };
 }
 
 const PROXY_LAUNCHER_TARGETS = new Set(['antigravityproxy.exe', 'antigravitylauncher.exe']);
@@ -274,7 +306,8 @@ export function isAntigravityIdeShortcut(shortcutPath, info) {
 export function mergeDebugArguments(argsText = '') {
   const tokens = tokenizeArgs(argsText);
   const clean = tokens.map(stripQuotes);
-  const { hasPort, hasAddress } = hasDebugFlags(argsText);
+  const { hasPort, hasAddress, addressLoopback } = parseDebugFlags(argsText);
+  if (hasAddress && !addressLoopback) return { args: argsText || '', added: [] };
   const added = [];
   if (!hasPort) added.push(DEBUG_PORT_FLAG);
   if (!hasAddress) added.push(DEBUG_ADDRESS_FLAG);
@@ -305,12 +338,18 @@ export function mergeDesktopEntry(text) {
     const execMatch = line.match(/^(\s*Exec\s*=\s*)(.+)$/);
     if (execMatch) {
       let rhs = execMatch[2].trimEnd();
-      if (!rhs.includes('--remote-debugging-port')) {
-        const field = rhs.match(/\s+%[fFuUdDnNickvm]/);
-        const flags = `${DEBUG_PORT_FLAG} ${DEBUG_ADDRESS_FLAG}`;
-        rhs = field
-          ? `${rhs.slice(0, field.index)} ${flags}${rhs.slice(field.index)}`
-          : `${rhs} ${flags}`;
+      const { hasPort, hasAddress, addressLoopback } = parseDebugFlags(rhs);
+      if (!(hasAddress && !addressLoopback)) {
+        const added = [];
+        if (!hasPort) added.push(DEBUG_PORT_FLAG);
+        if (!hasAddress) added.push(DEBUG_ADDRESS_FLAG);
+        if (added.length) {
+          const field = rhs.match(/\s+%[fFuUdDnNickvm]/);
+          const flags = added.join(' ');
+          rhs = field
+            ? `${rhs.slice(0, field.index)} ${flags}${rhs.slice(field.index)}`
+            : `${rhs} ${flags}`;
+        }
       }
       out.push(execMatch[1] + rhs);
       continue;
@@ -658,7 +697,7 @@ export async function inspectDesktopLaunch({ platform = process.platform, home =
     try {
       const content = await readFile(userFile, 'utf8');
       const execLines = content.split(/\r?\n/).filter(line => /^\s*Exec\s*=/.test(line));
-      const configured = execLines.length > 0 && execLines.every(line => line.includes('--remote-debugging-port'));
+      const configured = execLines.length > 0 && execLines.every(line => execHasLoopbackDebug(line));
       return { configured, supported: true, entrypoints: [userFile] };
     } catch {
       return { configured: false, supported: true, entrypoints: [] };
@@ -790,7 +829,7 @@ export async function ensureDesktopLaunchConfig({
       const existing = await readFile(userFile, 'utf8');
       if (!existing.includes(DESKTOP_MANAGED_MARKER)) {
         const execLines = existing.split(/\r?\n/).filter(line => /^\s*Exec\s*=/.test(line));
-        const configured = execLines.length > 0 && execLines.every(line => line.includes('--remote-debugging-port'));
+        const configured = execLines.length > 0 && execLines.every(line => execHasLoopbackDebug(line));
         return { configured, repaired: false, supported: true, entrypoints: [userFile] };
       }
       source = existing;
@@ -1064,7 +1103,7 @@ export async function inspectIdeLaunch({ platform = process.platform, home = hom
     try {
       const content = await readFile(userFile, 'utf8');
       const execLines = content.split(/\r?\n/).filter(line => /^\s*Exec\s*=/.test(line));
-      const configured = execLines.length > 0 && execLines.every(line => line.includes('--remote-debugging-port'));
+      const configured = execLines.length > 0 && execLines.every(line => execHasLoopbackDebug(line));
       return { configured, supported: true, entrypoints: [userFile] };
     } catch {
       return { configured: false, supported: true, entrypoints: [] };
@@ -1138,7 +1177,7 @@ export async function ensureIdeLaunchConfig({
       const existing = await readFile(userFile, 'utf8');
       if (!existing.includes(DESKTOP_MANAGED_MARKER)) {
         const execLines = existing.split(/\r?\n/).filter(line => /^\s*Exec\s*=/.test(line));
-        const configured = execLines.length > 0 && execLines.every(line => line.includes('--remote-debugging-port'));
+        const configured = execLines.length > 0 && execLines.every(line => execHasLoopbackDebug(line));
         return { configured, repaired: false, supported: true, entrypoints: [userFile] };
       }
       source = existing;

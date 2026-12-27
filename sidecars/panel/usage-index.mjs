@@ -3,7 +3,7 @@
 // Never stores prompts, credentials, or raw request IDs (only SHA-256 hashes and numeric counts).
 import {DatabaseSync} from 'node:sqlite';
 import {createReadStream} from 'node:fs';
-import {lstat,mkdir,readdir,unlink} from 'node:fs/promises';
+import {chmod,lstat,mkdir,readdir,unlink} from 'node:fs/promises';
 import {join,toNamespacedPath} from 'node:path';
 import {createRequire} from 'node:module';
 import {setImmediate as yieldToEventLoop} from 'node:timers/promises';
@@ -211,7 +211,7 @@ function isLockError(error){
 }
 
 async function openIndexDb(directory,timeZone,{busyTimeoutMs=5000}={}){
-  await mkdir(directory,{recursive:true});
+  await mkdir(directory,{recursive:true,mode:0o700});
   const indexPath=join(directory,INDEX_FILENAME);
   for(let attempt=0;attempt<2;attempt++){
     let db=null;
@@ -219,6 +219,7 @@ async function openIndexDb(directory,timeZone,{busyTimeoutMs=5000}={}){
       db=new DatabaseSync(toNamespacedPath(indexPath));
       applyPragmas(db,busyTimeoutMs);
       ensureSchema(db,timeZone);
+      if(process.platform!=='win32')await chmod(indexPath,0o600).catch(()=>{});
       return db;
     }catch(error){
       if(db){try{db.close();}catch{}}
