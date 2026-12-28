@@ -156,11 +156,56 @@ function groupLabel(value) {
   return language.quotaGroupLabel(value);
 }
 
-function renderQuota(window, prefix, now = Date.now() + serverOffset) {
+function resolveQuotaWindows(targetGroup) {
+  const usageAccount = snapshot?.usage?.activeAccountKey ?? null;
+  if (snapshot?.usage && usageAccount !== lastQuotaUsageAccount) {
+    lastQuotaUsageAccount = usageAccount;
+    lastQuotaWindowUsage.clear();
+  }
+  const quotaWins = snapshot?.usage?.accountQuotaWindows ?? (snapshot?.usage?.scope === 'cli' ? null : snapshot?.usage?.quotaWindows);
+  const resolved = {};
+  for (const window of ['5h', 'weekly']) {
+    const bucket = targetGroup?.windows?.[window];
+    const remaining = language.quotaRemaining(bucket);
+    const winKey = targetGroup?.id ? `${targetGroup.id}:${window}` : null;
+    const resetMs = typeof bucket?.resetAt === 'string' ? Date.parse(bucket.resetAt) : NaN;
+    const resetMinute = Number.isFinite(resetMs) ? Math.round(resetMs / 60000) : null;
+    const isIdle = remaining !== null && remaining >= 1;
+    const rawWinUsage = winKey && !bucket?.disabled && bucket?.available ? quotaWins?.[winKey] : null;
+    const hasRawUsage = Boolean(rawWinUsage && (
+      (!isIdle && typeof rawWinUsage.observedTokens === 'number' && rawWinUsage.observedTokens > 0) ||
+      rawWinUsage.midCycleReset === true ||
+      rawWinUsage.bounceUnconfirmed === true
+    ));
+    let winUsage = hasRawUsage ? rawWinUsage : null;
+    if (winKey && winUsage) {
+      lastQuotaWindowUsage.set(winKey, { resetMinute, usage: winUsage });
+    } else if (winKey && !isIdle && !bucket?.disabled && bucket?.available && (snapshot?.usage?.summaryStale === true || !quotaWins) && resetMinute !== null) {
+      const prev = lastQuotaWindowUsage.get(winKey);
+      if (prev && prev.resetMinute !== null && Math.abs(prev.resetMinute - resetMinute) <= 2) {
+        const usedFrac = typeof remaining === 'number' ? Math.max(0, Math.min(1, 1 - remaining)) : null;
+        const bouncedSincePrev = typeof prev.usage.usedFraction === 'number' && usedFrac !== null && usedFrac < prev.usage.usedFraction - 0.03;
+        if (!bouncedSincePrev) {
+          const allowFallbackRatio = prev.usage.midCycleReset !== true && prev.usage.bounceUnconfirmed !== true;
+          const estFull = prev.usage.estimatedFullTokens ?? (allowFallbackRatio && prev.usage.observedTokens > 0 && usedFrac !== null && usedFrac >= 0.05 ? Math.round(prev.usage.observedTokens / usedFrac) : null);
+          winUsage = { ...prev.usage, estimatedFullTokens: estFull };
+        }
+      }
+    } else if (winKey && (isIdle || (snapshot?.usage && snapshot.usage.summaryStale !== true))) {
+      lastQuotaWindowUsage.delete(winKey);
+    }
+    if (winKey && winUsage) resolved[winKey] = winUsage;
+  }
+  return resolved;
+}
+
+function renderQuota(window, prefix, now = Date.now() + serverOffset, resolvedQuotaWins = null) {
   const bucket = group?.windows?.[window];
   const remaining = language.quotaRemaining(bucket);
   $(`${prefix}-balance`).textContent = bucket?.disabled?t('unavailableQuota'):percent(remaining);
-  const forecast = language.quotaForecast(bucket, window, now);
+  const winKey = group?.id ? `${group.id}:${window}` : null;
+  const winUsage = winKey && resolvedQuotaWins ? resolvedQuotaWins[winKey] || null : null;
+  const forecast = language.quotaForecast(bucket, window, now, winUsage);
   const barBg = remaining !== null && remaining < .05 ? 'var(--pulse-danger)' : (remaining !== null && remaining < .2) || forecast?.willExhaust ? 'var(--pulse-warning)' : '';
   const fill = $(`${prefix}-fill`), projectedFill = $(`${prefix}-projected-fill`), track = $(`${prefix}-track`);
   // Solid fill is always the real balance; the hatched tail marks what the
@@ -194,31 +239,12 @@ function renderQuota(window, prefix, now = Date.now() + serverOffset) {
   hidden(`${prefix}-note`, !unavailableNote);
   const usageRow = $(`${prefix}-usage`);
   if (usageRow) {
-    const usageAccount = snapshot?.usage?.activeAccountKey ?? null;
-    if (snapshot?.usage && usageAccount !== lastQuotaUsageAccount) { lastQuotaUsageAccount = usageAccount; lastQuotaWindowUsage.clear(); }
-    const winKey = group?.id ? `${group.id}:${window}` : null;
-    const resetMs = typeof bucket?.resetAt === 'string' ? Date.parse(bucket.resetAt) : NaN;
-    const resetMinute = Number.isFinite(resetMs) ? Math.round(resetMs / 60000) : null;
-    const quotaWins = snapshot?.usage?.accountQuotaWindows ?? (snapshot?.usage?.scope === 'cli' ? null : snapshot?.usage?.quotaWindows);
-    const rawWinUsage = winKey && !bucket?.disabled && bucket?.available ? quotaWins?.[winKey] : null;
-    let winUsage = rawWinUsage && typeof rawWinUsage.observedTokens === 'number' && rawWinUsage.observedTokens > 0 ? rawWinUsage : null;
-    if (winKey && winUsage) {
-      lastQuotaWindowUsage.set(winKey, { resetMinute, usage: winUsage });
-    } else if (winKey && !bucket?.disabled && bucket?.available && (snapshot?.usage?.summaryStale === true || !quotaWins) && resetMinute !== null) {
-      const prev = lastQuotaWindowUsage.get(winKey);
-      if (prev && prev.resetMinute !== null && Math.abs(prev.resetMinute - resetMinute) <= 2) {
-        const usedFrac = typeof remaining === 'number' ? Math.max(0, Math.min(1, 1 - remaining)) : null;
-        const estFull = prev.usage.estimatedFullTokens ?? (prev.usage.observedTokens > 0 && usedFrac !== null && usedFrac >= 0.05 ? Math.round(prev.usage.observedTokens / usedFrac) : null);
-        winUsage = { ...prev.usage, estimatedFullTokens: estFull };
-      }
-    } else if (winKey && snapshot?.usage && snapshot.usage.summaryStale !== true) {
-      lastQuotaWindowUsage.delete(winKey);
-    }
-    const showUsage = Boolean(winUsage && typeof winUsage.observedTokens === 'number' && winUsage.observedTokens > 0);
+    const displayTokens = language.quotaWindowDisplayTokens(winUsage, remaining);
+    const showUsage = typeof displayTokens === 'number' && displayTokens > 0;
     hidden(`${prefix}-usage`, !showUsage);
     if (showUsage) {
       const refText = winUsage.estimatedFullTokens ? ` (${t('quotaWindowFullRef', { full: compact(winUsage.estimatedFullTokens) })})` : '';
-      text(`${prefix}-usage-value`, `${compact(winUsage.observedTokens)} ${tokUnit(winUsage.observedTokens)}${refText}`);
+      text(`${prefix}-usage-value`, `${compact(displayTokens)} ${tokUnit(displayTokens)}${refText}`);
       usageRow.title = t('quotaWindowBasis');
     } else usageRow.removeAttribute('title');
   }
@@ -657,11 +683,12 @@ function render() {
   select.title = group?groupLabel(group):t('unavailableQuota');
   for (const element of document.querySelectorAll('.group-name')) element.textContent = group ? groupLabel(group) : '—';
   const now = Date.now() + serverOffset;
+  const resolvedQuotaWins = resolveQuotaWindows(group);
   const panelSpot = $('panel-active-group');
   if (panelSpot) {
     text('panel-group-name', group ? groupLabel(group) : '—');
     hidden('panel-active-group', !group);
-    const pace = group ? language.groupQuotaPace(group, now) : null;
+    const pace = group ? language.groupQuotaPace(group, now, resolvedQuotaWins) : null;
     const badge = $('panel-quota-pace');
     if (badge) {
       hidden('panel-quota-pace', !pace);
@@ -680,7 +707,7 @@ function render() {
   $('quota-overview').dataset.windows=String(visibleQuotaWindows.length);
   text('week-summary-label',t(isArgon?'argonWeek':'weekShort'));text('week-quota-title',t(isArgon?'argonWeek':'week'));
   $('week-details').setAttribute('aria-label',t(isArgon?'argonWeek':'week'));
-  renderQuota('5h','five',now); renderQuota('weekly','week',now);
+  renderQuota('5h','five',now,resolvedQuotaWins); renderQuota('weekly','week',now,resolvedQuotaWins);
   const sibWrap = $('panel-quota-siblings');
   if (sibWrap) {
     const siblings = group ? groups.filter(g => g.id !== group.id) : groups;

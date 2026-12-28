@@ -18,6 +18,7 @@ const SHIFT_LOW = 0.68;
 const RESET_SHIFT_MINUTES = 2;
 const MID_CYCLE_BOUNCE_DELTA = 0.03;
 const MID_CYCLE_REVERT_TOLERANCE = 0.01;
+const ZERO_RESET_CONFIRM_MS = 120_000;
 const SAMPLE_MIN_STEP = 0.005;
 const COST_MIN_PRICED_COVERAGE = 0.95;
 const RATE_SHIFT_HIGH = 1.55;
@@ -122,6 +123,18 @@ function sanitizeSample(raw) {
   return out;
 }
 
+function sanitizePendingBounce(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = Number(raw.t), u = Number(raw.u), r = Number(raw.r || 0);
+  if (!Number.isFinite(t) || t < 0 || !Number.isFinite(u) || u < 0 || u > 1) return null;
+  const out = { t: Math.round(t), u: Number(u.toFixed(5)), r: Number.isFinite(r) && r >= 0 ? Math.round(r) : 0 };
+  const c = Number(raw.c);
+  if (Number.isFinite(c) && c > 0) out.c = roundUsd(c);
+  const at = Number(raw.at);
+  if (Number.isFinite(at) && at > 0) out.at = Math.round(at);
+  return out;
+}
+
 function sanitizeShiftConfirm(raw, valueKey = 't') {
   if (!raw || typeof raw !== 'object') return null;
   const dir = raw.dir === 1 || raw.dir === -1 ? raw.dir : 0;
@@ -147,6 +160,7 @@ function sanitizeEntry(raw) {
     : (midCycleReset ? null : 0);
   let anchorUsed = Number.isFinite(raw.anchorUsed) && raw.anchorUsed >= 0 && raw.anchorUsed <= 1 ? Number(raw.anchorUsed.toFixed(5)) : 0;
   let anchorReqs = Number.isFinite(raw.anchorReqs) && raw.anchorReqs >= 0 ? Math.round(raw.anchorReqs) : 0;
+  let anchorAt = midCycleReset && Number.isFinite(raw.anchorAt) && raw.anchorAt > 0 ? Math.round(raw.anchorAt) : null;
 
   // Self-heal unverified midCycleReset entries left behind by v0.9.17-v0.9.19's
   // 0.5% bounce threshold when pre-anchor cost/used proves no genuine >=3% top-up occurred.
@@ -172,6 +186,7 @@ function sanitizeEntry(raw) {
       anchorCostUsd = 0;
       anchorUsed = 0;
       anchorReqs = 0;
+      anchorAt = null;
     }
   }
 
@@ -185,7 +200,7 @@ function sanitizeEntry(raw) {
     resetMinute: Number.isSafeInteger(raw.resetMinute) ? raw.resetMinute : null,
     midCycleReset,
     bounceVerified,
-    pendingBounce: sanitizeSample(raw.pendingBounce),
+    pendingBounce: sanitizePendingBounce(raw.pendingBounce),
     confirmedShift: raw.confirmedShift === true,
     shiftConfirm: sanitizeShiftConfirm(raw.shiftConfirm, 't'),
     costConfirmedShift: raw.costConfirmedShift === true,
@@ -194,6 +209,7 @@ function sanitizeEntry(raw) {
     anchorCostUsd,
     anchorUsed,
     anchorReqs,
+    anchorAt,
     samples,
   };
   if (selfHealed) Object.defineProperty(entry, '_selfHealed', { value: true, enumerable: false });
@@ -220,6 +236,7 @@ function freshEntry(resetMinute = null) {
     anchorCostUsd: 0,
     anchorUsed: 0,
     anchorReqs: 0,
+    anchorAt: null,
     samples: [],
   };
 }
@@ -471,9 +488,10 @@ export class QuotaEstimator {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
   }
 
-  estimate(accountKey, spec, count, { allowUpdate = true, recentUsdPerToken = null } = {}) {
+  estimate(accountKey, spec, count, { allowUpdate = true, recentUsdPerToken = null, now = Date.now() } = {}) {
+    const nowMs = Number.isFinite(now) && now > 0 ? Math.round(now) : Date.now();
     const usedFraction = typeof spec.remaining === 'number' ? Math.max(0, Math.min(1, 1 - spec.remaining)) : null;
-    if (!count || !count.requests || spec.idle || usedFraction === null || usedFraction <= 0 || !finitePos(count.observedTokens)) {
+    if (!count || !count.requests || usedFraction === null || !finitePos(count.observedTokens)) {
       return {
         observedTokens: count?.observedTokens || 0,
         estimatedFullTokens: null,
@@ -482,6 +500,7 @@ export class QuotaEstimator {
       };
     }
 
+    const isIdle = Boolean(spec.idle || usedFraction <= 0);
     const hasCostInput = finitePos(count.observedCostUsd);
     const pricedTokens = typeof count.pricedTokens === 'number' && Number.isFinite(count.pricedTokens)
       ? count.pricedTokens
@@ -489,27 +508,150 @@ export class QuotaEstimator {
     const pricedCoverage = count.observedTokens > 0 ? pricedTokens / count.observedTokens : 0;
     const costEligible = hasCostInput && pricedCoverage >= COST_MIN_PRICED_COVERAGE;
 
+    const resetCycleEntry = (target, nextResetMinute) => {
+      target.priorBaseFullTokens = target.priorFullTokens;
+      target.priorBaseFullUsd = target.priorFullUsd;
+      target.resetMinute = nextResetMinute;
+      target.midCycleReset = false;
+      target.bounceVerified = false;
+      target.pendingBounce = null;
+      target.confirmedShift = false;
+      target.shiftConfirm = null;
+      target.costConfirmedShift = false;
+      target.costShiftConfirm = null;
+      target.anchorTokens = 0;
+      target.anchorCostUsd = 0;
+      target.anchorUsed = 0;
+      target.anchorReqs = 0;
+      target.anchorAt = null;
+      target.samples = [];
+    };
+
+    const commitEntryReset = (target, anchor) => {
+      target.priorBaseFullTokens = target.priorFullTokens;
+      target.priorBaseFullUsd = target.priorFullUsd;
+      target.midCycleReset = true;
+      target.bounceVerified = true;
+      target.pendingBounce = null;
+      target.confirmedShift = false;
+      target.shiftConfirm = null;
+      target.costConfirmedShift = false;
+      target.costShiftConfirm = null;
+      target.anchorTokens = Math.round(anchor.t);
+      target.anchorCostUsd = finitePos(anchor.c) ? roundUsd(anchor.c) : null;
+      target.anchorUsed = Number(anchor.u.toFixed(5));
+      target.anchorReqs = Math.round(anchor.r);
+      target.anchorAt = Number.isFinite(anchor.at) && anchor.at > 0 ? Math.round(anchor.at) : nowMs;
+      target.samples = target.anchorUsed > 0 ? [{
+        t: target.anchorTokens,
+        ...(target.anchorCostUsd !== null ? { c: target.anchorCostUsd } : {}),
+        u: target.anchorUsed,
+        r: target.anchorReqs,
+      }] : [];
+    };
+
+    if (isIdle) {
+      const existing = accountKey ? this.accounts.get(accountKey)?.get(spec.id) || null : null;
+      if (!existing) {
+        return {
+          observedTokens: count.observedTokens,
+          estimatedFullTokens: null,
+          requests: count.requests,
+          usedFraction: 0,
+        };
+      }
+      let mutated = false;
+      if (allowUpdate && existing.resetMinute !== null && Math.abs(existing.resetMinute - spec.resetMinute) > RESET_SHIFT_MINUTES) {
+        // Leave resetMinute null while idle so rolling idle resetAt drift never triggers repeated disk writes.
+        resetCycleEntry(existing, null);
+        if (accountKey) this.scheduleSave();
+        return {
+          observedTokens: count.observedTokens,
+          estimatedFullTokens: null,
+          requests: count.requests,
+          usedFraction: 0,
+        };
+      }
+      const sameCycle = existing.resetMinute === null || Math.abs(existing.resetMinute - spec.resetMinute) <= RESET_SHIFT_MINUTES;
+      const prevSample = sameCycle ? existing.samples[existing.samples.length - 1] || null : null;
+      let bounceUnconfirmed = false;
+      if (sameCycle && prevSample && prevSample.u >= MID_CYCLE_BOUNCE_DELTA) {
+        const currentSnap = {
+          t: Math.round(count.observedTokens),
+          ...(costEligible ? { c: roundUsd(count.observedCostUsd) } : {}),
+          u: 0,
+          r: Math.round(count.requests),
+          at: nowMs,
+        };
+        if (allowUpdate) {
+          if (existing.pendingBounce) {
+            if (existing.pendingBounce.u > 1e-6) {
+              // Dropped deeper to full 100% remaining -> confirmed zero-reset anchored at new floor.
+              commitEntryReset(existing, {
+                ...currentSnap,
+                at: Number.isFinite(existing.pendingBounce.at) && existing.pendingBounce.at > 0 ? existing.pendingBounce.at : nowMs,
+              });
+              mutated = true;
+            } else if (Number.isFinite(existing.pendingBounce.at) && nowMs - existing.pendingBounce.at >= ZERO_RESET_CONFIRM_MS) {
+              // Sustained 100% remaining past cache/glitch window -> confirm zero-reset even without new requests.
+              commitEntryReset(existing, existing.pendingBounce);
+              mutated = true;
+            } else {
+              bounceUnconfirmed = true;
+            }
+          } else {
+            existing.pendingBounce = currentSnap;
+            bounceUnconfirmed = true;
+            mutated = true;
+          }
+        } else {
+          bounceUnconfirmed = true;
+        }
+      }
+      if (mutated && accountKey) this.scheduleSave();
+      if (bounceUnconfirmed) {
+        return {
+          observedTokens: count.observedTokens,
+          ...(costEligible ? { observedCostUsd: roundUsd(count.observedCostUsd) } : {}),
+          effectiveObservedTokens: 0,
+          bounceUnconfirmed: true,
+          estimatedFullTokens: null,
+          requests: count.requests,
+          usedFraction: 0,
+        };
+      }
+      if (sameCycle && existing.midCycleReset) {
+        const effTokens = Math.max(0, count.observedTokens - existing.anchorTokens);
+        const effCost = costEligible && existing.anchorCostUsd !== null ? Math.max(0, count.observedCostUsd - existing.anchorCostUsd) : null;
+        return {
+          observedTokens: count.observedTokens,
+          ...(costEligible ? { observedCostUsd: roundUsd(count.observedCostUsd) } : {}),
+          effectiveObservedTokens: effTokens,
+          ...(effCost !== null ? { effectiveObservedCostUsd: roundUsd(effCost) } : {}),
+          midCycleReset: true,
+          anchorTokens: existing.anchorTokens,
+          anchorUsed: existing.anchorUsed,
+          ...(existing.anchorAt !== null ? { anchorAt: existing.anchorAt } : {}),
+          estimatedFullTokens: null,
+          requests: count.requests,
+          usedFraction: 0,
+        };
+      }
+      return {
+        observedTokens: count.observedTokens,
+        estimatedFullTokens: null,
+        requests: count.requests,
+        usedFraction: 0,
+      };
+    }
+
     const cfg = cfgFor(spec.window);
     const entry = accountKey ? this.ensureEntry(accountKey, spec.id) : freshEntry(spec.resetMinute);
     let mutated = false;
 
     // 1. Detect scheduled/early cycle reset via resetMinute shift.
     if (allowUpdate && entry.resetMinute !== null && Math.abs(entry.resetMinute - spec.resetMinute) > RESET_SHIFT_MINUTES) {
-      entry.priorBaseFullTokens = entry.priorFullTokens;
-      entry.priorBaseFullUsd = entry.priorFullUsd;
-      entry.resetMinute = spec.resetMinute;
-      entry.midCycleReset = false;
-      entry.bounceVerified = false;
-      entry.pendingBounce = null;
-      entry.confirmedShift = false;
-      entry.shiftConfirm = null;
-      entry.costConfirmedShift = false;
-      entry.costShiftConfirm = null;
-      entry.anchorTokens = 0;
-      entry.anchorCostUsd = 0;
-      entry.anchorUsed = 0;
-      entry.anchorReqs = 0;
-      entry.samples = [];
+      resetCycleEntry(entry, spec.resetMinute);
       mutated = true;
     } else if (allowUpdate && entry.resetMinute === null) {
       entry.resetMinute = spec.resetMinute;
@@ -523,25 +665,7 @@ export class QuotaEstimator {
     const prevSample = entry.samples[entry.samples.length - 1] || null;
     let bounceUnconfirmed = false;
     const commitMidCycleReset = anchor => {
-      entry.priorBaseFullTokens = entry.priorFullTokens;
-      entry.priorBaseFullUsd = entry.priorFullUsd;
-      entry.midCycleReset = true;
-      entry.bounceVerified = true;
-      entry.pendingBounce = null;
-      entry.confirmedShift = false;
-      entry.shiftConfirm = null;
-      entry.costConfirmedShift = false;
-      entry.costShiftConfirm = null;
-      entry.anchorTokens = Math.round(anchor.t);
-      entry.anchorCostUsd = finitePos(anchor.c) ? roundUsd(anchor.c) : null;
-      entry.anchorUsed = Number(anchor.u.toFixed(5));
-      entry.anchorReqs = Math.round(anchor.r);
-      entry.samples = [{
-        t: entry.anchorTokens,
-        ...(entry.anchorCostUsd !== null ? { c: entry.anchorCostUsd } : {}),
-        u: entry.anchorUsed,
-        r: entry.anchorReqs,
-      }];
+      commitEntryReset(entry, anchor);
       mutated = true;
     };
     if (prevSample) {
@@ -550,6 +674,7 @@ export class QuotaEstimator {
         ...(costEligible ? { c: roundUsd(count.observedCostUsd) } : {}),
         u: Number(usedFraction.toFixed(5)),
         r: Math.round(count.requests),
+        at: nowMs,
       };
       if (allowUpdate) {
         if (entry.pendingBounce) {
@@ -559,7 +684,10 @@ export class QuotaEstimator {
             mutated = true;
           } else if (usedFraction < entry.pendingBounce.u - 1e-6) {
             // Dropped even deeper -> confirmed mid-cycle reset anchored at new floor.
-            commitMidCycleReset(currentSnap);
+            commitMidCycleReset({
+              ...currentSnap,
+              at: Number.isFinite(entry.pendingBounce.at) && entry.pendingBounce.at > 0 ? entry.pendingBounce.at : nowMs,
+            });
           } else if (usedFraction > entry.pendingBounce.u + 1e-6) {
             // Advanced from bounced floor while staying below pre-bounce peak -> confirmed.
             commitMidCycleReset(entry.pendingBounce);
@@ -582,6 +710,7 @@ export class QuotaEstimator {
       return {
         observedTokens: count.observedTokens,
         ...(costEligible ? { observedCostUsd: roundUsd(count.observedCostUsd) } : {}),
+        bounceUnconfirmed: true,
         estimatedFullTokens: null,
         requests: count.requests,
         usedFraction,
@@ -721,9 +850,21 @@ export class QuotaEstimator {
       ? Math.round(estimatedFullUsd / convRate)
       : tokenRes.estimatedFull;
 
+    const midCycleFields = entry.midCycleReset
+      ? {
+          effectiveObservedTokens: effTokens,
+          ...(costEligible && entry.anchorCostUsd !== null ? { effectiveObservedCostUsd: roundUsd(effCost) } : {}),
+          midCycleReset: true,
+          anchorTokens: entry.anchorTokens,
+          anchorUsed: entry.anchorUsed,
+          ...(entry.anchorAt !== null ? { anchorAt: entry.anchorAt } : {}),
+        }
+      : {};
+
     return {
       observedTokens: count.observedTokens,
       ...(costEligible ? { observedCostUsd: roundUsd(count.observedCostUsd) } : {}),
+      ...midCycleFields,
       estimatedFullTokens,
       ...(estimatedFullUsd !== null ? { estimatedFullUsd } : {}),
       requests: count.requests,

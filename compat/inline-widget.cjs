@@ -1620,7 +1620,38 @@ module.exports = function installAgPulseInlineWidget() {
     const nextQuotaSig=JSON.stringify([data.quotaUpdatedAt||null,groups]);
     if(nextQuotaSig!==quotaSigCache){quotaSigCache=nextQuotaSig;quotaObservedAt=Date.now();}
     const paceNow=quotaObservedAt||Date.now();
-    const pace=group?language.groupQuotaPace(group,paceNow):null;
+    const usageAccount=data.usage?.activeAccountKey??null;
+    if(data.usage&&usageAccount!==lastQuotaUsageAccount){lastQuotaUsageAccount=usageAccount;lastQuotaWindowUsage.clear();}
+    const quotaWins=data.usage?.accountQuotaWindows??(data.usage?.scope==='cli'?null:data.usage?.quotaWindows);
+    const resolvedQuotaWins={};
+    for(const window of ['5h','weekly']){
+      const b=group?.windows?.[window],remaining=language.quotaRemaining(b);
+      const winKey=group?.id?`${group.id}:${window}`:null;
+      const resetMs=typeof b?.resetAt==='string'?Date.parse(b.resetAt):NaN;
+      const resetMinute=Number.isFinite(resetMs)?Math.round(resetMs/60000):null;
+      const isIdle=remaining!==null&&remaining>=1;
+      const rawWinUsage=winKey&&!b?.disabled&&b?.available?quotaWins?.[winKey]:null;
+      const hasRawUsage=Boolean(rawWinUsage&&((!isIdle&&typeof rawWinUsage.observedTokens==='number'&&rawWinUsage.observedTokens>0)||rawWinUsage.midCycleReset===true||rawWinUsage.bounceUnconfirmed===true));
+      let winUsage=hasRawUsage?rawWinUsage:null;
+      if(winKey&&winUsage){
+        lastQuotaWindowUsage.set(winKey,{resetMinute,usage:winUsage});
+      }else if(winKey&&!isIdle&&!b?.disabled&&b?.available&&(data.usage?.summaryStale===true||!quotaWins)&&resetMinute!==null){
+        const prev=lastQuotaWindowUsage.get(winKey);
+        if(prev&&prev.resetMinute!==null&&Math.abs(prev.resetMinute-resetMinute)<=2){
+          const usedFrac=typeof remaining==='number'?Math.max(0,Math.min(1,1-remaining)):null;
+          const bouncedSincePrev=typeof prev.usage.usedFraction==='number'&&usedFrac!==null&&usedFrac<prev.usage.usedFraction-0.03;
+          if(!bouncedSincePrev){
+            const allowFallbackRatio=prev.usage.midCycleReset!==true&&prev.usage.bounceUnconfirmed!==true;
+            const estFull=prev.usage.estimatedFullTokens??(allowFallbackRatio&&prev.usage.observedTokens>0&&usedFrac!==null&&usedFrac>=0.05?Math.round(prev.usage.observedTokens/usedFrac):null);
+            winUsage={...prev.usage,estimatedFullTokens:estFull};
+          }
+        }
+      }else if(winKey&&(isIdle||(data.usage&&data.usage.summaryStale!==true))){
+        lastQuotaWindowUsage.delete(winKey);
+      }
+      if(winKey&&winUsage)resolvedQuotaWins[winKey]=winUsage;
+    }
+    const pace=group?language.groupQuotaPace(group,paceNow,resolvedQuotaWins):null;
     const paceBadge=$('quota-pace');
     if(paceBadge){
       hidden(paceBadge,!pace);
@@ -1637,7 +1668,9 @@ module.exports = function installAgPulseInlineWidget() {
       const heading=t(window==='weekly'&&isArgon?'argonWeek':name);
       text(`${name}-quota-title`,heading);attribute($(`${name}-quota-section`),'aria-label',heading);attribute($(`${name}-track`),'aria-label',heading);
       const b=group?.windows?.[window],remaining=language.quotaRemaining(b),balance=b?.disabled?t('unavailableQuota'):pct(remaining);
-      const forecast=language.quotaForecast(b,window,paceNow);
+      const winKey=group?.id?`${group.id}:${window}`:null;
+      const winUsage=winKey?resolvedQuotaWins[winKey]||null:null;
+      const forecast=language.quotaForecast(b,window,paceNow,winUsage);
       const barBg=remaining!==null&&remaining<.05?'var(--pulse-danger)':(remaining!==null&&remaining<.2)||forecast?.willExhaust?'var(--pulse-warning)':'';
       // Solid fill is always the real balance; the hatched tail marks what the
       // current pace is expected to consume before the window resets.
@@ -1672,31 +1705,12 @@ module.exports = function installAgPulseInlineWidget() {
       text(`${name}-note`,note);hidden($(`${name}-note`),!note);
       const usageRow=$(`${name}-usage`);
       if(usageRow){
-        const usageAccount=data.usage?.activeAccountKey??null;
-        if(data.usage&&usageAccount!==lastQuotaUsageAccount){lastQuotaUsageAccount=usageAccount;lastQuotaWindowUsage.clear();}
-        const winKey=group?.id?`${group.id}:${window}`:null;
-        const resetMs=typeof b?.resetAt==='string'?Date.parse(b.resetAt):NaN;
-        const resetMinute=Number.isFinite(resetMs)?Math.round(resetMs/60000):null;
-        const quotaWins=data.usage?.accountQuotaWindows??(data.usage?.scope==='cli'?null:data.usage?.quotaWindows);
-        const rawWinUsage=winKey&&!b?.disabled&&b?.available?quotaWins?.[winKey]:null;
-        let winUsage=rawWinUsage&&typeof rawWinUsage.observedTokens==='number'&&rawWinUsage.observedTokens>0?rawWinUsage:null;
-        if(winKey&&winUsage){
-          lastQuotaWindowUsage.set(winKey,{resetMinute,usage:winUsage});
-        }else if(winKey&&!b?.disabled&&b?.available&&(data.usage?.summaryStale===true||!quotaWins)&&resetMinute!==null){
-          const prev=lastQuotaWindowUsage.get(winKey);
-          if(prev&&prev.resetMinute!==null&&Math.abs(prev.resetMinute-resetMinute)<=2){
-            const usedFrac=typeof remaining==='number'?Math.max(0,Math.min(1,1-remaining)):null;
-            const estFull=prev.usage.estimatedFullTokens??(prev.usage.observedTokens>0&&usedFrac!==null&&usedFrac>=0.05?Math.round(prev.usage.observedTokens/usedFrac):null);
-            winUsage={...prev.usage,estimatedFullTokens:estFull};
-          }
-        }else if(winKey&&data.usage&&data.usage.summaryStale!==true){
-          lastQuotaWindowUsage.delete(winKey);
-        }
-        const showUsage=Boolean(winUsage&&typeof winUsage.observedTokens==='number'&&winUsage.observedTokens>0);
+        const displayTokens=language.quotaWindowDisplayTokens(winUsage,remaining);
+        const showUsage=typeof displayTokens==='number'&&displayTokens>0;
         hidden(usageRow,!showUsage);
         if(showUsage){
           const refText=winUsage.estimatedFullTokens?` (${t('quotaWindowFullRef',{full:compact(winUsage.estimatedFullTokens)})})`:'';
-          text(`${name}-usage-value`,`${compact(winUsage.observedTokens)} ${tokUnit(winUsage.observedTokens)}${refText}`);
+          text(`${name}-usage-value`,`${compact(displayTokens)} ${tokUnit(displayTokens)}${refText}`);
           attribute(usageRow,'title',t('quotaWindowBasis'));
         }else attribute(usageRow,'title',null);
       }

@@ -470,3 +470,180 @@ test('small post-anchor sample after genuine midCycleReset smooths short-term ra
   // USD full is ~$105; smoothed rate (~$0.553/M) keeps tokens near ~190M instead of inflating to >203M via raw $0.515/M
   assert.ok(res.estimatedFullTokens >= 184_000_000 && res.estimatedFullTokens <= 195_000_000, `expected smoothed ~190M, got ${res.estimatedFullTokens}`);
 });
+
+test('mid-cycle full reset exposes effectiveObservedTokens, anchorAt, and keeps observedCostUsd/observedTokens consistent when anchorCostUsd is null (Issue #45)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-quota-est-issue45-'));
+  try {
+    const t0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const est1 = new QuotaEstimator(dir);
+    await est1.load();
+    // Pre-reset usage reaches 60% used with partial pricing (costEligible=false -> anchorCostUsd becomes null on reset).
+    est1.estimate(ACCT, weeklySpec(0.40, 29972105), {
+      observedTokens: 266_563_767,
+      observedCostUsd: 80,
+      pricedTokens: 150_000_000,
+      requests: 1916,
+    }, { now: t0 - 3600_000 });
+    // Poll 1 after Google mid-cycle full reset (remaining=99.757%, same resetMinute): unconfirmed bounce
+    const bounce1 = est1.estimate(ACCT, weeklySpec(0.99757, 29972105), {
+      observedTokens: 266_563_767,
+      observedCostUsd: 80,
+      pricedTokens: 150_000_000,
+      requests: 1916,
+    }, { now: t0 });
+    assert.equal(bounce1.bounceUnconfirmed, true);
+    assert.equal(bounce1.estimatedFullTokens, null);
+    // Poll 2 advances usage -> confirms mid-cycle reset anchored at t0
+    est1.estimate(ACCT, weeklySpec(0.95, 29972105), {
+      observedTokens: 280_100_000,
+      observedCostUsd: 90,
+      pricedTokens: 280_100_000,
+      requests: 1930,
+    }, { now: t0 + 2 * 3600_000 });
+    // After 33h, user consumed ~207.9M post-reset tokens (total 474.5M, 72.9% used -> remaining 27.1%)
+    const after33h = est1.estimate(ACCT, weeklySpec(0.271, 29972105), {
+      observedTokens: 474_500_000,
+      observedCostUsd: 237.25,
+      pricedTokens: 474_500_000,
+      requests: 2600,
+    }, { now: t0 + 33 * 3600_000 });
+    assert.equal(after33h.midCycleReset, true);
+    assert.equal(after33h.anchorTokens, 266_563_767);
+    assert.equal(after33h.anchorUsed, 0.00243);
+    assert.equal(after33h.anchorAt, t0);
+    assert.equal(after33h.effectiveObservedTokens, 474_500_000 - 266_563_767);
+    assert.equal(after33h.observedTokens, 474_500_000, 'raw observedTokens stays paired with raw observedCostUsd');
+    assert.equal(after33h.observedCostUsd, 237.25);
+    assert.equal(after33h.effectiveObservedCostUsd, undefined, 'must not emit effectiveObservedCostUsd when anchorCostUsd is null');
+    assert.ok(after33h.estimatedFullTokens >= 275_000_000 && after33h.estimatedFullTokens <= 295_000_000, `got ${after33h.estimatedFullTokens}`);
+
+    await est1.flush();
+    est1.dispose();
+
+    // Reload from disk and verify anchorAt survives persistence, then clears on scheduled resetMinute shift
+    const est2 = new QuotaEstimator(dir);
+    await est2.load();
+    const reloaded = est2.accounts.get(ACCT).get('gemini:weekly');
+    assert.equal(reloaded.midCycleReset, true);
+    assert.equal(reloaded.anchorAt, t0);
+
+    const nextCycle = est2.estimate(ACCT, weeklySpec(0.95, 29982185), {
+      observedTokens: 14_000_000,
+      observedCostUsd: 7.0,
+      pricedTokens: 14_000_000,
+      requests: 20,
+    }, { now: t0 + 50 * 3600_000 });
+    assert.equal(nextCycle.midCycleReset, undefined);
+    assert.equal(nextCycle.anchorAt, undefined);
+    assert.equal(est2.accounts.get(ACCT).get('gemini:weekly').anchorAt, null);
+    est2.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('mid-cycle reset with priced anchorCostUsd emits effectiveObservedCostUsd cleanly', () => {
+  const est = new QuotaEstimator();
+  const t0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+  est.estimate(ACCT, weeklySpec(0.60, 29972105), {
+    observedTokens: 100_000_000,
+    observedCostUsd: 50.0,
+    pricedTokens: 100_000_000,
+    requests: 80,
+  }, { now: t0 - 3600_000 });
+  est.estimate(ACCT, weeklySpec(0.99, 29972105), {
+    observedTokens: 100_000_000,
+    observedCostUsd: 50.0,
+    pricedTokens: 100_000_000,
+    requests: 80,
+  }, { now: t0 });
+  const post = est.estimate(ACCT, weeklySpec(0.89, 29972105), {
+    observedTokens: 125_000_000,
+    observedCostUsd: 65.0,
+    pricedTokens: 125_000_000,
+    requests: 110,
+  }, { now: t0 + 2 * 3600_000 });
+  assert.equal(post.midCycleReset, true);
+  assert.equal(post.effectiveObservedTokens, 25_000_000);
+  assert.equal(post.effectiveObservedCostUsd, 15.0);
+  assert.equal(post.anchorAt, t0);
+});
+
+test('idle remaining=1.0 mid-cycle zero-reset guards against single-poll glitches and commits cleanly (Issue #45)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-quota-est-idle-reset-'));
+  try {
+    const t0 = Date.UTC(2026, 11, 26, 0, 0, 0);
+
+    // Case A: Single-poll transient remaining=1.0 glitch reverts cleanly without losing history
+    const estGlitch = new QuotaEstimator();
+    estGlitch.estimate(ACCT, weeklySpec(0.60, 29972105), { observedTokens: 80_000_000, requests: 60 }, { now: t0 - 600_000 });
+    const g1 = estGlitch.estimate(ACCT, weeklySpec(1.0, 29972105), { observedTokens: 80_000_000, requests: 60 }, { now: t0 });
+    assert.equal(g1.bounceUnconfirmed, true);
+    assert.equal(g1.effectiveObservedTokens, 0);
+    assert.equal(estGlitch.accounts.get(ACCT).get('gemini:weekly').midCycleReset, false);
+    const recovered = estGlitch.estimate(ACCT, weeklySpec(0.595, 29972105), { observedTokens: 81_000_000, requests: 62 }, { now: t0 + 30_000 });
+    assert.equal(recovered.midCycleReset, undefined);
+    assert.equal(estGlitch.accounts.get(ACCT).get('gemini:weekly').pendingBounce, null);
+    assert.ok(recovered.estimatedFullTokens >= 195_000_000 && recovered.estimatedFullTokens <= 205_000_000, `got ${recovered.estimatedFullTokens}`);
+
+    // Case B: remaining=1.0 followed by post-reset usage confirms immediately with anchorUsed=0 and earlier anchorAt=t0
+    const estImmediate = new QuotaEstimator();
+    estImmediate.estimate(ACCT, weeklySpec(0.60, 29972105), { observedTokens: 120_000_000, requests: 90 }, { now: t0 - 600_000 });
+    const z1 = estImmediate.estimate(ACCT, weeklySpec(1.0, 29972105), { observedTokens: 120_000_000, requests: 90 }, { now: t0 });
+    assert.equal(z1.bounceUnconfirmed, true);
+    assert.equal(z1.effectiveObservedTokens, 0);
+    const afterUsage = estImmediate.estimate(ACCT, weeklySpec(0.95, 29972105), { observedTokens: 135_000_000, requests: 100 }, { now: t0 + 60_000 });
+    assert.equal(afterUsage.midCycleReset, true);
+    assert.equal(afterUsage.anchorUsed, 0);
+    assert.equal(afterUsage.anchorTokens, 120_000_000);
+    assert.equal(afterUsage.anchorAt, t0, 'preserves earliest zero-reset observation timestamp');
+    assert.equal(afterUsage.effectiveObservedTokens, 15_000_000);
+    assert.equal(afterUsage.estimatedFullTokens, 300_000_000);
+
+    // Case C: Sustained remaining=1.0 confirms after ZERO_RESET_CONFIRM_MS so even a large burst above pre-reset level is anchored
+    const estSustained = new QuotaEstimator(dir);
+    await estSustained.load();
+    estSustained.estimate(ACCT, weeklySpec(0.60, 29972105), { observedTokens: 120_000_000, requests: 90 }, { now: t0 - 600_000 });
+    const s1 = estSustained.estimate(ACCT, weeklySpec(1.0, 29972105), { observedTokens: 120_000_000, requests: 90 }, { now: t0 });
+    assert.equal(s1.bounceUnconfirmed, true);
+    const sCached = estSustained.estimate(ACCT, weeklySpec(1.0, 29972105), { observedTokens: 120_000_000, requests: 90 }, { now: t0 + 15_000 });
+    assert.equal(sCached.bounceUnconfirmed, true, 'rapid cached poll must not commit prematurely');
+    assert.equal(estSustained.accounts.get(ACCT).get('gemini:weekly').midCycleReset, false);
+    const sConfirmed = estSustained.estimate(ACCT, weeklySpec(1.0, 29972105), { observedTokens: 120_000_000, requests: 90 }, { now: t0 + 130_000 });
+    assert.equal(sConfirmed.midCycleReset, true);
+    assert.equal(sConfirmed.effectiveObservedTokens, 0);
+    assert.equal(sConfirmed.anchorUsed, 0);
+    assert.equal(sConfirmed.anchorAt, t0);
+    assert.deepEqual(estSustained.accounts.get(ACCT).get('gemini:weekly').samples, []);
+    await estSustained.flush();
+    estSustained.dispose();
+
+    // Reload from disk and simulate a burst straight to 50% used (> pre-reset 40%): still cleanly anchored
+    const estReloaded = new QuotaEstimator(dir);
+    await estReloaded.load();
+    const burst = estReloaded.estimate(ACCT, weeklySpec(0.50, 29972105), { observedTokens: 270_000_000, requests: 200 }, { now: t0 + 3 * 3600_000 });
+    assert.equal(burst.midCycleReset, true);
+    assert.equal(burst.anchorTokens, 120_000_000);
+    assert.equal(burst.anchorAt, t0);
+    assert.equal(burst.effectiveObservedTokens, 150_000_000);
+    assert.equal(burst.estimatedFullTokens, 300_000_000);
+
+    // Second mid-cycle zero-reset within the same resetMinute must return bounceUnconfirmed (not stale prior sub-cycle midCycleReset)
+    const secondZero = estReloaded.estimate(ACCT, weeklySpec(1.0, 29972105), { observedTokens: 270_000_000, requests: 200 }, { now: t0 + 4 * 3600_000 });
+    assert.equal(secondZero.bounceUnconfirmed, true);
+    assert.equal(secondZero.midCycleReset, undefined);
+    assert.equal(secondZero.effectiveObservedTokens, 0);
+
+    // Rolling idle resetAt after a scheduled cycle shift clears resetMinute to null and avoids repeated dirty saves
+    estReloaded.dirty = false;
+    const shiftedIdle1 = estReloaded.estimate(ACCT, weeklySpec(1.0, 29982185), { observedTokens: 270_000_000, requests: 200 }, { now: t0 + 48 * 3600_000 });
+    assert.equal(shiftedIdle1.midCycleReset, undefined);
+    assert.equal(estReloaded.accounts.get(ACCT).get('gemini:weekly').resetMinute, null);
+    estReloaded.dirty = false;
+    estReloaded.estimate(ACCT, weeklySpec(1.0, 29982195), { observedTokens: 270_000_000, requests: 200 }, { now: t0 + 48 * 3600_000 + 600_000 });
+    assert.equal(estReloaded.dirty, false, 'rolling idle resetAt drift must not keep scheduling disk writes');
+    estReloaded.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

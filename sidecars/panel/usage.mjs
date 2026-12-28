@@ -53,7 +53,7 @@ function buildQuotaWindowSpecs(groups){
 function quotaWindowMeta(specs){
   return Object.fromEntries(specs.map(s=>[s.id,{resetMinute:s.resetMinute,idle:s.idle}]));
 }
-function finalizeQuotaWindows(specs,counts={},meta=null,{estimator=null,accountKey=null,allowUpdate=true}={}){
+function finalizeQuotaWindows(specs,counts={},meta=null,{estimator=null,accountKey=null,allowUpdate=true,now=Date.now()}={}){
   const out={};
   for(const spec of specs){
     const prev=meta?.[spec.id];
@@ -67,7 +67,7 @@ function finalizeQuotaWindows(specs,counts={},meta=null,{estimator=null,accountK
       // Always convert cost-space full USD back to tokens using the active window's own
       // observed rate (or post-anchor rate on mid-cycle resets) inside QuotaEstimator,
       // avoiding pre-reset calendar bleed and cross-account local-scope contamination.
-      out[spec.id]=estimator.estimate(accountKey,spec,c,{allowUpdate});
+      out[spec.id]=estimator.estimate(accountKey,spec,c,{allowUpdate,now});
     }else{
       const usedFraction=typeof spec.remaining==='number'?Math.max(0,Math.min(1,1-spec.remaining)):null;
       const estimatedFullTokens=c.observedTokens>0&&usedFraction!==null&&usedFraction>=0.05?Math.round(c.observedTokens/usedFraction):null;
@@ -684,7 +684,7 @@ export class UsageLedger{
       // A zero-wait poll may get counts before calibration loads. Avoid creating
       // empty estimator entries that would replace the saved window history.
       if(calibration&&!this.quotaEstimator.loaded)return {...rawValue,quotaWindows:{},summaryStale:true};
-      return {...rawValue,quotaWindows:finalizeQuotaWindows(specs,rawValue._quotaWindowCounts||{},checkMeta?rawValue._quotaWindowMeta||null:null,{estimator:this.quotaEstimator,accountKey:quotaAccount,allowUpdate})};
+      return {...rawValue,quotaWindows:finalizeQuotaWindows(specs,rawValue._quotaWindowCounts||{},checkMeta?rawValue._quotaWindowMeta||null:null,{estimator:this.quotaEstimator,accountKey:quotaAccount,allowUpdate,now})};
     };
     const cached=this.caches.get(cacheKey);
     const fallbackCached=cached||this.findFallbackSummaryCache(cacheTag);
