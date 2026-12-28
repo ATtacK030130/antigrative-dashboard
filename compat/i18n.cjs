@@ -454,7 +454,22 @@ module.exports = function createDashboardI18n(initialLanguage) {
     const totalH=Math.round(ms/3600000),d=Math.floor(totalH/24),h=totalH%24;
     return `${d}d${h?` ${h}h`:''}`;
   }
-  function quotaForecast(bucket,windowKey,now=Date.now()){
+  function quotaWindowDisplayTokens(winUsage,remaining=null){
+    if(!winUsage||typeof winUsage!=='object')return null;
+    if(winUsage.bounceUnconfirmed===true)return null;
+    if(typeof remaining==='number'&&Number.isFinite(remaining)&&remaining>=1)return null;
+    if(winUsage.midCycleReset===true){
+      const anchorUsed=typeof winUsage.anchorUsed==='number'&&Number.isFinite(winUsage.anchorUsed)?winUsage.anchorUsed:0;
+      if(anchorUsed<=0.05){
+        const eff=typeof winUsage.effectiveObservedTokens==='number'&&Number.isFinite(winUsage.effectiveObservedTokens)
+          ?winUsage.effectiveObservedTokens
+          :(typeof winUsage.observedTokens==='number'&&Number.isFinite(winUsage.observedTokens)?Math.max(0,winUsage.observedTokens-(Number.isFinite(winUsage.anchorTokens)?winUsage.anchorTokens:0)):0);
+        return eff>0?eff:null;
+      }
+    }
+    return typeof winUsage.observedTokens==='number'&&Number.isFinite(winUsage.observedTokens)&&winUsage.observedTokens>0?winUsage.observedTokens:null;
+  }
+  function quotaForecast(bucket,windowKey,now=Date.now(),anchor=null){
     const remaining=quotaRemaining(bucket);
     if(remaining===null)return null;
     const used=Math.max(0,Math.min(1,1-remaining));
@@ -464,12 +479,36 @@ module.exports = function createDashboardI18n(initialLanguage) {
     }
     const durationMs=windowKey==='5h'?18000000:604800000;
     const leftMs=Math.max(0,Math.min(durationMs,resetMs-now)),elapsedMs=durationMs-leftMs;
-    const timeRemaining=leftMs/durationMs,elapsed=elapsedMs/durationMs,paceDelta=remaining-timeRemaining;
+    const windowStartMs=resetMs-durationMs;
+    const src=anchor&&typeof anchor==='object'?anchor:bucket;
+    const hasResetAnchor=Boolean(
+      src?.midCycleReset===true&&
+      typeof src.anchorAt==='number'&&Number.isFinite(src.anchorAt)&&
+      src.anchorAt>windowStartMs&&src.anchorAt<resetMs&&src.anchorAt<=now+600000
+    );
+    const anchorUsed=hasResetAnchor&&typeof src.anchorUsed==='number'&&Number.isFinite(src.anchorUsed)&&src.anchorUsed>=0&&src.anchorUsed<=1?src.anchorUsed:0;
+    const effectiveElapsedMs=hasResetAnchor?Math.max(0,now-src.anchorAt):elapsedMs;
+    const effUsed=hasResetAnchor?Math.max(0,used-anchorUsed):used;
+    const timeRemaining=leftMs/durationMs,elapsed=elapsedMs/durationMs;
+    const effectiveSpanMs=hasResetAnchor?Math.max(leftMs,resetMs-src.anchorAt):durationMs;
+    const paceDelta=hasResetAnchor&&effectiveSpanMs>0?remaining-Math.max(0,1-anchorUsed)*(leftMs/effectiveSpanMs):remaining-timeRemaining;
     let pace=used<0.0005?'idle':paceDelta<-0.05?'fast':paceDelta>0.08?'slow':'steady';
     const minSampleMs=windowKey==='5h'?300000:3600000;
     let forecastReady=false,warmingUp=false,projectedUsed=null,projectedRemaining=null,willExhaust=false,exhaustInMs=null;
     if(used<0.0005){
       forecastReady=true;projectedUsed=0;projectedRemaining=1;
+    }else if(hasResetAnchor){
+      if(effectiveElapsedMs<=0||(effectiveElapsedMs<minSampleMs&&effUsed<0.1)){
+        warmingUp=true;
+      }else{
+        const rawProjectedUsed=effUsed<0.0005?used:(effectiveElapsedMs>0?used+(effUsed/effectiveElapsedMs)*leftMs:Infinity);
+        projectedUsed=Math.min(1,rawProjectedUsed);
+        projectedRemaining=Math.max(0,1-rawProjectedUsed);
+        willExhaust=rawProjectedUsed>1.005;
+        exhaustInMs=willExhaust&&effUsed>0?Math.max(60000,Math.round(effectiveElapsedMs*(remaining/effUsed))):null;
+        forecastReady=true;
+        if(willExhaust)pace='fast';
+      }
     }else if(elapsedMs<minSampleMs&&used<0.1){
       warmingUp=true;
     }else{
@@ -487,8 +526,11 @@ module.exports = function createDashboardI18n(initialLanguage) {
     const outlook=used<0.0005?'idle':!forecastReady?null:willExhaust?'exhaust':projectedRemaining<0.2?'tight':'ok';
     return {remaining,used,timeRemaining,pace,paceDelta,forecastReady,warmingUp,projectedUsed,projectedRemaining,willExhaust,exhaustInMs,earlyByMs,outlook};
   }
-  function groupQuotaPace(group,now=Date.now()){
-    const items=quotaWindows(group).map(w=>({w,f:quotaForecast(group?.windows?.[w],w,now)})).filter(x=>x.f&&typeof x.f.timeRemaining==='number');
+  function groupQuotaPace(group,now=Date.now(),quotaWins=null){
+    const items=quotaWindows(group).map(w=>{
+      const winUsage=group?.id&&quotaWins&&typeof quotaWins==='object'?quotaWins[`${group.id}:${w}`]:null;
+      return {w,f:quotaForecast(group?.windows?.[w],w,now,winUsage)};
+    }).filter(x=>x.f&&typeof x.f.timeRemaining==='number');
     if(!items.length)return null;
     if(items.every(x=>x.f.outlook==='idle'))return {pace:'idle',delta:0,window:items[0].w,critical:false,label:t('paceIdle'),title:t('paceIdle')};
     // Report the window most at risk of running out before it resets.
@@ -501,5 +543,5 @@ module.exports = function createDashboardI18n(initialLanguage) {
     const critical=f.remaining<0.1||(f.willExhaust&&f.exhaustInMs!==null&&f.exhaustInMs<(chosen.w==='5h'?3600000:86400000));
     return {pace:f.outlook,delta:f.paceDelta,window:chosen.w,critical,label,title:`${winLabel} · ${label}`};
   }
-  return {mountLanguagePicker,normalizeSpeedStyle,connectSpeedStyle,normalizeUsageScope,connectUsageScope,normalizeStripMode,connectStripMode,normalizeBarHidden,connectBarHidden,normalizeBarPlacement,connectBarPlacement,normalizeCacheRateMode,connectCacheRateMode,minimalTrail,t,rateNote,quotaGroupKind,quotaGroupLabel,chooseQuotaGroup,quotaWindows,quotaRemaining,shortEta,quotaForecast,groupQuotaPace,countdown,elapsed,resetDate,errorMessage,connectPreferences,get language(){return language;},setLanguage(value){language=value==='zh-CN'||value==='zh-TW'?value:'en';if(language!=='en')lastZh=language;},toggle(){language=language==='en'?(lastZh||'zh-TW'):'en';return language;}};
+  return {mountLanguagePicker,normalizeSpeedStyle,connectSpeedStyle,normalizeUsageScope,connectUsageScope,normalizeStripMode,connectStripMode,normalizeBarHidden,connectBarHidden,normalizeBarPlacement,connectBarPlacement,normalizeCacheRateMode,connectCacheRateMode,minimalTrail,t,rateNote,quotaGroupKind,quotaGroupLabel,chooseQuotaGroup,quotaWindows,quotaRemaining,quotaWindowDisplayTokens,shortEta,quotaForecast,groupQuotaPace,countdown,elapsed,resetDate,errorMessage,connectPreferences,get language(){return language;},setLanguage(value){language=value==='zh-CN'||value==='zh-TW'?value:'en';if(language!=='en')lastZh=language;},toggle(){language=language==='en'?(lastZh||'zh-TW'):'en';return language;}};
 };

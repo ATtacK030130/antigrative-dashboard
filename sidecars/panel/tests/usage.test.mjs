@@ -621,3 +621,36 @@ test('classifyRequestOwnership prunes deleted authenticated buckets even with in
   assert.equal(settled.unattributedRequests,1);
   assert.equal(settled.summaryStale,undefined);
 });
+
+test('mid-cycle idle zero-reset propagates anchorAt and effectiveObservedTokens through UsageLedger.summary without breaking @idle caching (Issue #45)',async t=>{
+  const ledger=await fixture(t);
+  const now=Date.parse('2026-12-26T08:00:00Z');
+  const weekReset=new Date(now+2*86400000).toISOString();
+  const makeGroups=rem=>[{id:'gemini',name:'Gemini',windows:{weekly:{available:true,remaining:rem,resetAt:weekReset}}}];
+
+  // Pre-reset usage: 50% consumed (1000 tokens)
+  await ledger.ingest(account,id,raw({model:'Gemini 4 Neon (High)',start:'2026-12-25T10:00:00Z',usage:{responseId:'pre-1',inputTokens:'400',cacheReadTokens:'500',cacheWriteTokens:'0',outputTokens:'100'}}));
+  const pre=await ledger.summary(account,now,{groups:makeGroups(0.5),quotaAccount:account});
+  assert.equal(pre.quotaWindows['gemini:weekly'].observedTokens,1000);
+  assert.equal(pre.quotaWindows['gemini:weekly'].midCycleReset,undefined);
+
+  // Mid-cycle full reset to 100% (same resetAt) -> first poll records pending zero-reset with effectiveObservedTokens=0
+  const idle1=await ledger.summary(account,now+60_000,{groups:makeGroups(1.0),quotaAccount:account});
+  assert.equal(idle1.quotaWindows['gemini:weekly'].bounceUnconfirmed,true);
+  assert.equal(idle1.quotaWindows['gemini:weekly'].effectiveObservedTokens,0);
+
+  // Sustained 100% after >120s confirms midCycleReset using the same @idle cache entry
+  const idle2=await ledger.summary(account,now+200_000,{groups:makeGroups(1.0),quotaAccount:account});
+  assert.equal(idle2.quotaWindows['gemini:weekly'].midCycleReset,true);
+  assert.equal(idle2.quotaWindows['gemini:weekly'].anchorAt,now+60_000);
+  assert.equal(idle2.quotaWindows['gemini:weekly'].effectiveObservedTokens,0);
+
+  // Post-reset request: effectiveObservedTokens isolates the new 500 tokens and preserves anchorAt
+  await ledger.ingest(account,other,raw({model:'Gemini 4 Neon (High)',start:'2026-12-26T09:00:00Z',usage:{responseId:'post-1',inputTokens:'200',cacheReadTokens:'250',cacheWriteTokens:'0',outputTokens:'50'}}));
+  const post=await ledger.summary(account,now+3600_000,{groups:makeGroups(0.75),quotaAccount:account});
+  assert.equal(post.quotaWindows['gemini:weekly'].midCycleReset,true);
+  assert.equal(post.quotaWindows['gemini:weekly'].observedTokens,1500);
+  assert.equal(post.quotaWindows['gemini:weekly'].effectiveObservedTokens,500);
+  assert.equal(post.quotaWindows['gemini:weekly'].anchorAt,now+60_000);
+  assert.equal(post.quotaWindows['gemini:weekly'].estimatedFullTokens,2000);
+});

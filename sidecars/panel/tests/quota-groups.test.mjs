@@ -115,3 +115,67 @@ test('quotaForecast and groupQuotaPace estimate depletion, pace deltas and warm-
   assert.equal(ui.groupQuotaPace({id:'gemini',name:'Gemini',windows:{'5h':idle}},now).pace,'idle');
  }
 });
+
+test('quotaForecast, groupQuotaPace and quotaWindowDisplayTokens handle mid-cycle resets accurately (Issue #45)',()=>{
+ const now=Date.UTC(2026,11,26,12,0,0),hourMs=3600000,minMs=60000;
+ const ui=createI18n('zh-CN');
+ // Exact Issue #45 scenario: 27.1% remaining, 14h 20m until reset, full mid-cycle reset 33h ago (anchorUsed=0.00243)
+ const weeklyBucket={available:true,remaining:0.271,resetAt:new Date(now+14*hourMs+20*minMs).toISOString()};
+ const anchor={
+  observedTokens:474_500_000,
+  effectiveObservedTokens:207_936_233,
+  midCycleReset:true,
+  anchorTokens:266_563_767,
+  anchorUsed:0.00243,
+  anchorAt:now-33*hourMs,
+ };
+ // Without anchor, 7-day average wrongly predicts ~20.3% remaining (ok)
+ const legacy=ui.quotaForecast(weeklyBucket,'weekly',now);
+ assert.equal(legacy.willExhaust,false);
+ assert.equal(legacy.outlook,'ok');
+ // With mid-cycle reset anchor, burn rate is ~2.20%/h -> runs out in ~12h 18m (~2h 2m early)
+ const fixed=ui.quotaForecast(weeklyBucket,'weekly',now,anchor);
+ assert.equal(fixed.forecastReady,true);
+ assert.equal(fixed.willExhaust,true);
+ assert.equal(fixed.outlook,'exhaust');
+ assert.equal(fixed.pace,'fast');
+ assert.ok(Math.abs(fixed.exhaustInMs-44_308_000)<60_000,`expected ~12h 18m, got ${fixed.exhaustInMs}`);
+ assert.ok(Math.abs(fixed.earlyByMs-7_292_000)<60_000,`expected ~2h 2m early, got ${fixed.earlyByMs}`);
+
+ // groupQuotaPace surfaces weekly exhaustion even when 5h window is comfortable
+ const comfy5h={available:true,remaining:0.9,resetAt:new Date(now+2*hourMs).toISOString()};
+ const pace=ui.groupQuotaPace({id:'gemini',name:'Gemini',windows:{'5h':comfy5h,weekly:weeklyBucket}},now,{'gemini:weekly':anchor});
+ assert.equal(pace.pace,'exhaust');
+ assert.equal(pace.window,'weekly');
+ assert.equal(pace.critical,true);
+
+ // Immediately after mid-cycle reset (20 min elapsed, 2% post-reset burn): warms up instead of jittering
+ const freshAnchor={midCycleReset:true,anchorUsed:0.00243,anchorAt:now-20*minMs};
+ const freshBucket={available:true,remaining:0.97757,resetAt:new Date(now+48*hourMs).toISOString()};
+ const warming=ui.quotaForecast(freshBucket,'weekly',now,freshAnchor);
+ assert.equal(warming.warmingUp,true);
+ assert.equal(warming.forecastReady,false);
+ assert.equal(warming.outlook,null);
+
+ // Clock/poll skew where anchorAt >= now even with effUsed >= 0.1 must warm up, not emit a false 1m exhaustion alert
+ const skewedAnchor={midCycleReset:true,anchorUsed:0,anchorAt:now+30_000};
+ const skewedBucket={available:true,remaining:0.85,resetAt:new Date(now+48*hourMs).toISOString()};
+ const skewed=ui.quotaForecast(skewedBucket,'weekly',now,skewedAnchor);
+ assert.equal(skewed.warmingUp,true);
+ assert.equal(skewed.willExhaust,false);
+ assert.equal(skewed.exhaustInMs,null);
+
+ // Partial mid-cycle top-up (anchorUsed=0.30): forecasts via post-anchor slope and displays whole-window tokens
+ const partialAnchor={observedTokens:90_000_000,effectiveObservedTokens:10_000_000,midCycleReset:true,anchorTokens:80_000_000,anchorUsed:0.30,anchorAt:now-10*hourMs};
+ const partialBucket={available:true,remaining:0.45,resetAt:new Date(now+20*hourMs).toISOString()}; // used=0.55, effUsed=0.25 in 10h -> 2.5%/h -> +50% in 20h -> exhausts in 18h
+ const partialForecast=ui.quotaForecast(partialBucket,'weekly',now,partialAnchor);
+ assert.equal(partialForecast.willExhaust,true);
+ assert.ok(Math.abs(partialForecast.exhaustInMs-18*hourMs)<60_000,`expected 18h, got ${partialForecast.exhaustInMs}`);
+ assert.equal(ui.quotaWindowDisplayTokens(partialAnchor,0.45),90_000_000,'partial top-up keeps whole-window observedTokens');
+
+ // Full mid-cycle reset displays effectiveObservedTokens; idle/unconfirmed/zero hides stale pre-reset tokens
+ assert.equal(ui.quotaWindowDisplayTokens(anchor,0.271),207_936_233);
+ assert.equal(ui.quotaWindowDisplayTokens({...anchor,effectiveObservedTokens:0},0.99757),null);
+ assert.equal(ui.quotaWindowDisplayTokens(anchor,1.0),null,'100% remaining must never display stale tokens');
+ assert.equal(ui.quotaWindowDisplayTokens({observedTokens:266_000_000,bounceUnconfirmed:true},0.99),null,'unconfirmed bounce hides contradictory pre-reset tokens');
+});
