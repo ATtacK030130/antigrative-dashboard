@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {UsageLedger,DesktopUsage,LOCAL_SCOPE,usageRecords,dateKey} from '../usage.mjs';
+import {UsageLedger,DesktopUsage,LOCAL_SCOPE,CLI_SCOPE,usageRecords,dateKey} from '../usage.mjs';
 import {INDEX_FILENAME,classifyRequestOwnership} from '../usage-index.mjs';
 import {MetricsStore} from '../store.mjs';
 const scope=s=>createHash('sha256').update(s).digest('hex'),account=scope('account A');
@@ -620,4 +620,42 @@ test('classifyRequestOwnership prunes deleted authenticated buckets even with in
   assert.equal(settled.totalTokens,0);
   assert.equal(settled.unattributedRequests,1);
   assert.equal(settled.summaryStale,undefined);
+});
+
+test('Gemini Helium usage prices in cost space so weekly USD estimate works in All local with CLI (Issue #48)',async t=>{
+  const ledger=await fixture(t);
+  const acctA=scope('issue48-account');
+  const now=Date.parse('2026-12-29T12:00:00Z');
+  const weekReset='2027-01-04T00:00:00Z';
+  const groups=[{id:'gemini',name:'Gemini',windows:{weekly:{available:true,remaining:0.6,resetAt:weekReset}}}];
+
+  // Account A consumes substantial Gemini Helium alongside Neon across multiple variants.
+  const acctRows=[
+    {id:scope('i48-helium-1'),at:now-7200000,model:'Gemini Helium (High)',uncached:2_000_000,cacheRead:40_000_000,cacheWrite:0,output:1_000_000,partial:false,timeBasis:'request-start'},
+    {id:scope('i48-helium-2'),at:now-5400000,model:'Gemini Helium (XHigh)',uncached:1_000_000,cacheRead:20_000_000,cacheWrite:0,output:500_000,partial:false,timeBasis:'request-start'},
+    {id:scope('i48-helium-3'),at:now-3600000,model:'Orchestrator (Helium)',uncached:500_000,cacheRead:10_000_000,cacheWrite:0,output:250_000,partial:false,timeBasis:'request-start'},
+    {id:scope('i48-helium-4'),at:now-1800000,model:'gemini-helium-high',uncached:500_000,cacheRead:10_000_000,cacheWrite:0,output:250_000,partial:false,timeBasis:'request-start'},
+    {id:scope('i48-neon-1'),at:now-900000,model:'Gemini Neon (High)',uncached:1_000_000,cacheRead:10_000_000,cacheWrite:0,output:500_000,partial:false,timeBasis:'request-start'},
+  ];
+  await ledger.ingestRows(acctA,id,acctRows);
+
+  // Add CLI_SCOPE usage so All local enters mixed Desktop+CLI mode (cliAvailable=true).
+  await ledger.ingestRows(CLI_SCOPE,other,[
+    {id:scope('i48-cli-1'),at:now-600000,model:'gemini-helium-high',uncached:1_000_000,cacheRead:5_000_000,cacheWrite:0,output:200_000,partial:false,timeBasis:'cli-transcript'},
+  ]);
+
+  // Expected Helium cost: 4M*1.5 + 80M*0.075 + 2M*7.5 = 6 + 6 + 15 = $27.00
+  // Expected Neon cost:   1M*3.0 + 10M*0.15  + 0.5M*15 = 3 + 1.5 + 7.5 = $12.00
+  // Total account window cost = $39.00 at 40% used => estimatedFullUsd = $97.50
+  const acctSummary=await ledger.summary(acctA,now,{groups,quotaAccount:acctA});
+  const localSummary=await ledger.summary('all',now,{groups,quotaAccount:acctA,includeCli:true});
+
+  assert.equal(localSummary.cliAvailable,true);
+  const winAcct=acctSummary.quotaWindows['gemini:weekly'];
+  const winLocal=localSummary.quotaWindows['gemini:weekly'];
+  assert.ok(Math.abs(winAcct.observedCostUsd-39)<1e-6,`expected $39 observedCostUsd, got ${winAcct.observedCostUsd}`);
+  assert.ok(Math.abs(winAcct.estimatedFullUsd-97.5)<1e-4,`expected $97.50 estimatedFullUsd, got ${winAcct.estimatedFullUsd}`);
+  assert.equal(winLocal.observedCostUsd,winAcct.observedCostUsd);
+  assert.equal(winLocal.estimatedFullUsd,winAcct.estimatedFullUsd);
+  assert.equal(winLocal.estimatedFullTokens,winAcct.estimatedFullTokens);
 });

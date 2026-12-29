@@ -83,6 +83,7 @@ test('supports Helium and future unversioned Gemini codenames while keeping gene
     assert.equal(parsed.key, 'gemini helium', raw);
     assert.equal(parsed.name, 'Helium', raw);
     assert.equal(parsed.fullName, 'Gemini Helium', raw);
+    assert.deepEqual(pricing.modelPrice(parsed.key, '2026-12-29'), { base: [1.5, 0.075, 0, 7.5], note: 'flat1m' }, raw);
   }
   assert.equal(pricing.quotaFamily('Helium'), 'gemini');
   assert.equal(pricing.quotaFamily('Gemini Helium (High)'), 'gemini');
@@ -147,5 +148,62 @@ test('normalizes cross-vendor hyphen, word-order and date-stamp variants without
       assert.equal(parsed.name, expectedName, raw);
       assert.ok(pricing.modelPrice(parsed.key, '2026-12-20'), `expected price for ${raw} -> ${parsed.key}`);
     }
+  }
+});
+
+test('prices every Gemini Helium variant and every seeded Gemini codename (Issue #48)', () => {
+  const pricing = createPricing();
+  const expectedPrice = { base: [1.5, 0.075, 0, 7.5], note: 'flat1m' };
+
+  // Direct modelPrice calls for both unversioned and versioned Helium keys.
+  assert.deepEqual(pricing.modelPrice('gemini helium', '2026-12-29'), expectedPrice);
+  assert.deepEqual(pricing.modelPrice('gemini 4 helium', '2026-12-29'), expectedPrice);
+
+  // Unversioned, slug, bare, and Orchestrator Helium variants via default seed aliases.
+  const unversionedVariants = [
+    'Gemini Helium',
+    'Gemini Helium (High)',
+    'Gemini Helium (XHigh)',
+    'Orchestrator (Helium)',
+    'orchestrator-helium',
+    'gemini-helium-high',
+    'gemini-helium-medium',
+    'Helium',
+    'Helium (High)',
+  ];
+  for (const raw of unversionedVariants) {
+    const parsed = pricing.parseModelTier(raw);
+    assert.equal(parsed.key, 'gemini helium', raw);
+    assert.equal(parsed.name, 'Helium', raw);
+    assert.equal(parsed.fullName, 'Gemini Helium', raw);
+    assert.deepEqual(pricing.modelPrice(parsed.key, '2026-12-29'), expectedPrice, raw);
+    const cost = pricing.requestCostUsd({ model: raw, uncached: 1e6, cacheRead: 1e6, cacheWrite: 0, output: 1e6 }, '2026-12-29');
+    assert.ok(Math.abs(cost - 9.075) < 1e-9, `${raw}: expected $9.075, got ${cost}`);
+  }
+
+  // Versioned Helium variants merge cleanly with unversioned and Orchestrator variants and remain priced.
+  const versionedVariants = [
+    'Gemini 4 Helium',
+    'Gemini 4 Helium (High)',
+    'gemini-4-helium-high',
+    'Gemini Helium (High)',
+    'Gemini Helium (XHigh)',
+    'Orchestrator (Helium)',
+    'gemini-helium-high',
+  ];
+  const versionedAliases = pricing.buildShortAliases(versionedVariants);
+  for (const raw of versionedVariants) {
+    const parsed = pricing.parseModelTier(raw, versionedAliases);
+    assert.equal(parsed.key, 'gemini 4 helium', raw);
+    assert.equal(parsed.name, 'Helium', raw);
+    assert.equal(parsed.fullName, 'Gemini 4 Helium', raw);
+    assert.deepEqual(pricing.modelPrice(parsed.key, '2026-12-29'), expectedPrice, raw);
+    const cost = pricing.requestCostUsd({ model: raw, uncached: 1e6, cacheRead: 1e6, cacheWrite: 0, output: 1e6 }, '2026-12-29', versionedAliases);
+    assert.ok(Math.abs(cost - 9.075) < 1e-9, `${raw}: expected $9.075, got ${cost}`);
+  }
+
+  // Guard against future seed aliases missing a pricing rule.
+  for (const [shortKey, fullName] of pricing.geminiSeedAliases) {
+    assert.ok(pricing.modelPrice(fullName.toLowerCase(), '2026-12-29'), `missing modelPrice for seed alias ${shortKey} -> ${fullName}`);
   }
 });
