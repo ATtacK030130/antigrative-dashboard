@@ -155,7 +155,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       return fallbackRate;
     };
     const isCliScope=value?.scope==='cli',allowDayRateFallback=!(value?.scope==='local'&&value?.cliAvailable===true);
-    const pools=[];let weeklyTotal=0,waitingSamples=false;
+    const pools=[];let weeklyTotal=0,waitingSamples=false,unpricedWeekly=false;
     if(!isCliScope)for(const [k,win]of weeklyEntries){
       const gid=k.slice(0,-7),fam=normFam(gid);
       const fullUsdDirect=Number.isFinite(win?.estimatedFullUsd)&&win.estimatedFullUsd>0?win.estimatedFullUsd:null;
@@ -164,7 +164,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       const winRate=Number.isFinite(win?.observedCostUsd)&&win.observedCostUsd>0&&Number.isFinite(win?.observedTokens)&&win.observedTokens>0?win.observedCostUsd/win.observedTokens:null;
       const rate=winRate??(allowDayRateFallback?rateFor(fam):null);
       const estUsd=fullUsdDirect??(rate!==null&&fullTokDirect?fullTokDirect*rate:null);
-      if(estUsd===null){if(win?.observedTokens>0||win?.usedFraction>0)waitingSamples=true;continue;}
+      if(estUsd===null){if(fullTokDirect)unpricedWeekly=true;else if(win?.observedTokens>0||win?.usedFraction>0)waitingSamples=true;continue;}
       const fullTok=fullTokDirect??(fullUsdDirect!==null&&rate>0?Math.round(fullUsdDirect/rate):null);
       weeklyTotal+=estUsd;
       pools.push({label:familyLabel(fam),usd:estUsd,fullTokens:fullTok,usedFraction:typeof win.usedFraction==='number'?win.usedFraction:null,costBased:fullUsdDirect!==null});
@@ -173,7 +173,7 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
     return {
       allCost:allPriced?allCost:(zeroAll?0:null),allUnpriced,
       todayCost:todayPriced?todayCost:null,weekCost:weekPriced?weekCost:null,monthCost:monthPriced?monthCost:null,
-      weeklyEst:pools.length?{totalUsd:weeklyTotal,pools}:null,waitingSamples,
+      weeklyEst:pools.length?{totalUsd:weeklyTotal,pools}:null,waitingSamples,unpricedWeekly,
     };
   }
   function priceHint(p){
@@ -603,12 +603,12 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
       weeklyVal.append(node('span','approx','≈'),document.createTextNode(compactUsd(fin.weeklyEst.totalUsd)),node('span','unit','USD'));
       const detail=fin.weeklyEst.pools.map(p=>`${p.label} ${w('约 ','≈ ','約 ')}${usd(p.usd)}`+(p.usedFraction!==null?w(`（已用 ${Math.round(p.usedFraction*100)}%${p.fullTokens?` · 满额约 ${compact(p.fullTokens)} Token`:''}）`,` (${Math.round(p.usedFraction*100)}% used${p.fullTokens?` · full ~${compact(p.fullTokens)} tokens`:''})`,`（已用 ${Math.round(p.usedFraction*100)}%${p.fullTokens?` · 滿額約 ${compact(p.fullTokens)} Token`:''}）`):'')).join(' · ');
       const costDirect=fin.weeklyEst.pools.some(p=>p.costBased);
-      weeklyCard.title=(costDirect?w('按等效 API 成本与周额度进度推算：','Estimated weekly full quota from equivalent API cost & quota progress: ','按等效 API 成本與週額度進度推算：'):w('按近 7 天模型/缓存配比与周额度进度推算：','Estimated weekly full quota from recent model/cache mix & quota progress: ','按近 7 天模型/快取配比與週額度進度推算：'))+usd(fin.weeklyEst.totalUsd)+' USD · '+detail;
+      weeklyCard.title=(costDirect?w('按等效 API 成本与周额度进度推算：','Estimated weekly full quota from equivalent API cost & quota progress: ','按等效 API 成本與週額度進度推算：'):w('按近 7 天模型/缓存配比与周额度进度推算：','Estimated weekly full quota from recent model/cache mix & quota progress: ','按近 7 天模型/快取配比與週額度進度推算：'))+usd(fin.weeklyEst.totalUsd)+' USD · '+detail+(fin.unpricedWeekly?w('（不含暂无标价的额度组）',' (excluding pools with unpriced models)','（不含暫無標價的配額組）'):'');
     }else{
       weeklyVal.textContent='—';
       weeklyCard.title=value.scope==='cli'
         ?w('CLI 用量未关联账号，无法预测周额度。',"CLI usage isn't linked to an account.",'CLI 用量未連結帳號，無法預估週配額。')
-        :(notice||(fin.waitingSamples?w('本周额度样本较少，消耗达到阈值后自动推算','Not enough weekly quota usage yet; estimates appear once usage crosses threshold','本週額度樣本較少，消耗達到門檻後自動推算'):w('需登录账号并同步周额度后推算','Sign in and sync weekly quota to estimate','需登入帳號並同步週額度後推算')));
+        :(notice||(fin.unpricedWeekly?w('周额度窗口包含暂无公开标价的模型，暂无法换算为金额','Weekly quota window includes models without list pricing; USD estimate unavailable','週配額視窗包含暫無公開標價的模型，暫無法換算為金額'):fin.waitingSamples?w('本周额度样本较少，消耗达到阈值后自动推算','Not enough weekly quota usage yet; estimates appear once usage crosses threshold','本週額度樣本較少，消耗達到門檻後自動推算'):w('需登录账号并同步周额度后推算','Sign in and sync weekly quota to estimate','需登入帳號並同步週額度後推算')));
     }
     weeklyCard.append(node('label','',w('预测周额度','Est. weekly','預測週額度')),weeklyVal);
     metricCards.push(spendCard,weeklyCard);
