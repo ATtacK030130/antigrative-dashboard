@@ -43,7 +43,7 @@ export const COMPOSITION_GROUP_ORDER = [
 ];
 
 export const DEFAULT_TREND_POINTS = 64;
-export const MAX_FULL_TREND_POINTS = 2048;
+export const MAX_FULL_TREND_POINTS = 4096;
 
 function isCompactionStep(step) {
   const type = String(step?.type || '');
