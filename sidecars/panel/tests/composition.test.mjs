@@ -5,6 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  DEFAULT_TREND_POINTS,
+  MAX_FULL_TREND_POINTS,
   contextTrendMetrics,
   safeContextTrend,
   hostContextUsageMetrics,
@@ -481,21 +483,21 @@ test('contextTrendMetrics extracts cacheHits and USER_INPUT turns, and store ret
   assert.equal(defaultTrend.turns[0].pointIndex, 4);
 
   // Explicit maxPoints preserves full 80-point trajectory
-  const full = contextTrendMetrics(steps, generators, { maxPoints: 2048 });
+  const full = contextTrendMetrics(steps, generators, { maxPoints: MAX_FULL_TREND_POINTS });
   assert.equal(full.points.length, 80);
   assert.equal(full.cacheHits.length, 80);
   assert.equal(full.turns.length, 8);
   assert.deepEqual(full.turns[0], { pointIndex: 0, turn: 1 });
   assert.deepEqual(full.turns.at(-1), { pointIndex: 70, turn: 8 });
 
-  // safeContextTrend defaults to 64-point cap (with shifted turns/cacheHits) and supports explicit 2048 cap
+  // safeContextTrend defaults to 64-point cap (with shifted turns/cacheHits) and supports explicit 4096 cap
   const boundedSafe = safeContextTrend(full);
   assert.equal(boundedSafe.points.length, 64);
   assert.equal(boundedSafe.cacheHits.length, 64);
   assert.equal(boundedSafe.cacheHits.at(-1), 0.9);
   assert.deepEqual(boundedSafe.turns[0], { pointIndex: 4, turn: 3 });
 
-  const fullSafe = safeContextTrend(full, { maxPoints: 2048 });
+  const fullSafe = safeContextTrend(full, { maxPoints: MAX_FULL_TREND_POINTS });
   assert.equal(fullSafe.points.length, 80);
   assert.equal(fullSafe.turns.length, 8);
 
@@ -534,4 +536,89 @@ test('contextTrendMetrics extracts cacheHits and USER_INPUT turns, and store ret
   assert.equal(modal.fullContextTrend.points.length, 80);
   assert.equal(modal.fullContextTrend.turns.length, 8);
   assert.equal(modal.fullContextTrend.cacheHits.length, 80);
+});
+
+test('MAX_FULL_TREND_POINTS supports up to 4096 points on demand while keeping routine snapshots and history at 64 points', async t => {
+  assert.equal(DEFAULT_TREND_POINTS, 64);
+  assert.equal(MAX_FULL_TREND_POINTS, 4096);
+
+  const dir = await mkdtemp(join(tmpdir(), 'ag-full-trend-4096-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const total = 4500;
+  const steps = [];
+  const generators = [];
+  for (let i = 0; i < total; i++) {
+    if (i % 10 === 0) steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT' });
+    if (i > 0 && i % 500 === 0) steps.push({ type: 'CORTEX_STEP_TYPE_CONTEXT_COMPACTION' });
+    const stepIndex = steps.length;
+    steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' });
+    generators.push({
+      stepIndices: [stepIndex],
+      chatModel: {
+        usage: {
+          responseId: `long-${i}`,
+          apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+          inputTokens: '2000',
+          cacheReadTokens: '8000',
+          outputTokens: '200',
+        },
+        chatStartMetadata: { contextWindowMetadata: { maxContextTokens: '512000' } },
+      },
+    });
+  }
+
+  // Default remains 64 points
+  const routineTrend = contextTrendMetrics(steps, generators);
+  assert.equal(routineTrend.totalRequests, total);
+  assert.equal(routineTrend.points.length, 64);
+
+  // Full trend retains up to 4096 points (and clamps larger maxPoints to 4096)
+  const fullTrend = contextTrendMetrics(steps, generators, { maxPoints: 10000 });
+  assert.equal(fullTrend.totalRequests, total);
+  assert.equal(fullTrend.points.length, 4096);
+  assert.equal(fullTrend.cacheHits.length, 4096);
+  const expectedOffset = total - 4096; // 404
+  // First turn >= offset 404 is request 410 (turn #42) -> pointIndex 410 - 404 = 6
+  assert.deepEqual(fullTrend.turns[0], { pointIndex: 6, turn: 42 });
+  assert.deepEqual(fullTrend.turns.at(-1), { pointIndex: 4490 - expectedOffset, turn: 450 });
+  assert.equal(fullTrend.compactions.length, 8); // 500..4000 inclusive
+
+  // safeContextTrend preserves up to 4096 when requested, and caps to 64 by default
+  const safeFull = safeContextTrend(fullTrend, { maxPoints: 10000 });
+  assert.equal(safeFull.points.length, 4096);
+  assert.equal(safeFull.cacheHits.length, 4096);
+  assert.deepEqual(safeFull.turns[0], { pointIndex: 6, turn: 42 });
+  const safeDefault = safeContextTrend(fullTrend);
+  assert.equal(safeDefault.points.length, 64);
+
+  // MetricsStore delivers 4096 points on demand, omits on routine polls, and history stays bounded at 64 points
+  const raw = { trajectory: { cascadeId: CONV_A, steps, generatorMetadata: generators }, numTotalSteps: steps.length, numTotalGeneratorMetadata: generators.length };
+  const fakeClient = {
+    async discover() { return { pid: 902, port: 4402, csrf: 'tok' }; },
+    async call(method) {
+      if (method === 'GetUserStatus') return { userStatus: { email: 'long@test.local' } };
+      if (method === 'RetrieveUserQuotaSummary') return { groups: [] };
+      return {};
+    },
+    async trajectory() { return raw; },
+    async streamContextWindowUsage() { return null; },
+    async getTokenBase() { return null; },
+  };
+  const history = new SessionHistory(dir);
+  const store = new MetricsStore(fakeClient, { history, background: null, transcripts: null });
+  t.after(() => store.dispose());
+
+  const routine = await store.snapshot({ conversationId: CONV_A, selectLatest: false });
+  assert.equal(routine.speed.contextTrend.points.length, 64);
+  assert.equal(routine.fullContextTrend, undefined);
+
+  const modal = await store.snapshot({ conversationId: CONV_A, selectLatest: false, includeComposition: true });
+  assert.equal(modal.speed.contextTrend.points.length, 64);
+  assert.equal(modal.fullContextTrend.points.length, 4096);
+  assert.equal(modal.fullContextTrend.totalRequests, total);
+
+  const saved = await history.load(store.storageScope(), CONV_A);
+  assert.ok(saved, 'history-v1 snapshot must still save cleanly within the 64 KiB guard');
+  assert.equal(saved.metrics.contextTrend.points.length, 64);
 });
