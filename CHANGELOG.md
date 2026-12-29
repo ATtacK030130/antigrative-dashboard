@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.33 — 2026-12-29
+
+- Add Gemini Helium list pricing in `compat/pricing.cjs` (`/^gemini (?:4 )?helium\b/`, `[1.5, 0.075, 0, 7.5]`, `flat1m`) so `Gemini Helium` / `Gemini 4 Helium` usage is estimated at official API rates (#48).
+- Clarify unpriced-model hints in `compat/usage-ui.cjs`: when a weekly quota window has token estimates but missing list pricing, report that the window includes unpriced models instead of implying insufficient samples; if other priced pools exist, note that unpriced pools were excluded (#48).
+- Double `MAX_FULL_TREND_POINTS` from `2048` to `4096` in `sidecars/panel/composition.mjs` so on-demand full context trends can retain twice as many points, while the default view and persisted snapshot stay at `64` (#49).
+
 ## 0.9.32 — 2026-12-20
 
 - Fix duplicate model rows and missing list pricing after Antigravity dropped the version number from Gemini codename display names (`compat/pricing.cjs`, `compat/i18n.cjs`, `sidecars/panel/usage.mjs`):

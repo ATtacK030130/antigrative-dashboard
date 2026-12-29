@@ -1,19 +1,18 @@
-# Antigrative Dashboard v0.9.32
+# Antigrative Dashboard v0.9.33
 
-### Model normalization & pricing
+### Gemini Helium pricing & unpriced quota hints
 
-- **Unify unversioned Gemini codenames:** Antigravity's latest host builds renamed `Gemini 4 Neon` / `Hydrogen` / `Carbon` / `Argon` to `Gemini Neon` / `Hydrogen` / `Carbon` / `Argon` and added `Gemini Helium`. The usage dashboard now merges `Gemini 4 Neon`, `Gemini Neon`, `Orchestrator (Neon)`, and slug variants into a single `Neon` row with full API list pricing instead of splitting `Neon` and `Gemini Neon`, displays `Gemini Helium` concisely as `Helium` under the Gemini quota family, and preserves generic tiers like `Gemini Flash` / `Gemini 3.8 Flash`.
-- **Cross-vendor variant cleanup:** Normalize hyphenated, word-order, and date-stamped model names (`GPT-5.4` / `gpt-5.4`, `GPT-4o` / `gpt-4o`, `GPT-OSS 120B` / `gpt-oss-120b`, `o3-pro` / `o4-mini`, `Claude 5.5 Opus` / `Claude Opus 5.5` / `claude-sonnet-4-6-YYYYMMDD`, `Gemini 3.5 Flash-Lite`) so mixed Desktop + CLI records stay merged and priced.
+- **Gemini Helium list pricing:** `compat/pricing.cjs` now matches `Gemini Helium` / `Gemini 4 Helium` (`/^gemini (?:4 )?helium\b/`) and prices it at `[1.5, 0.075, 0, 7.5]` (`flat1m`), the same official API rates as Hydrogen, so Helium usage is estimated instead of left unpriced (#48).
+- **Clearer unpriced weekly-quota hints:** When a weekly quota window has token estimates but missing list pricing, the usage dashboard now says the window includes models without list pricing instead of reporting insufficient samples. If other priced pools are available, the estimate notes that unpriced pools were excluded (#48).
 
-### CLI usage integration & banded CLI cost estimation
+### Full context trend capacity
 
-- **CLI scope in the usage dashboard:** The Desktop sidecar now reads local Antigravity CLI transcripts (`~/.gemini/antigravity-cli/brain/`) read-only into an isolated CLI bucket, adding a **CLI** scope tab alongside **All local** and **Current account** (CLI usage rolls into **All local** without mixing into **Current account** or quota window estimates).
-- **Accurate CLI cost estimation:** CLI `#usage` and `node cli/usage.mjs` now bucket requests by official prompt-length pricing tiers (`100K/200K/272K`) and date-based rate changes via shared `compat/pricing.cjs`.
+- **Double the on-demand full trend cap:** `MAX_FULL_TREND_POINTS` in `sidecars/panel/composition.mjs` rises from `2048` to `4096`, so long-session Context Inspector trends can keep twice as many points. The default view and persisted snapshot stay at `64` points (#49).
 
 ## Install or update
 
-- **Desktop App:** Extract `antigrative-dashboard-0.9.32.zip`, run `python manage.py install` (`python3` on Linux/macOS), then **fully quit Antigravity (including from the system tray) and reopen it** so the side-panel process reloads the updated scripts instead of serving cached code from memory.
-- **Standalone IDE:** Select **Install from VSIX…** and choose `antigrative-dashboard-ide-0.9.32.vsix`, then restart the IDE.
+- **Desktop App:** Extract `antigrative-dashboard-0.9.33.zip`, run `python manage.py install` (`python3` on Linux/macOS), then **fully quit Antigravity (including from the system tray) and reopen it** so the side-panel process reloads the updated scripts instead of serving cached code from memory.
+- **Standalone IDE:** Select **Install from VSIX…** and choose `antigrative-dashboard-ide-0.9.33.vsix`, then restart the IDE.
 - **CLI:** Extract the Desktop ZIP and rerun `python manage.py install-cli` (`python3` on Linux/macOS), retaining any existing `--language` or `--node` options.
 
 SHA-256 checksum files accompany both packages.
