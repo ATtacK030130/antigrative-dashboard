@@ -322,7 +322,7 @@ function renderPanelSpeedChart(samples, sessionAvg) {
 function renderPanelUsageChart(usage) {
   const body = $('usage-14d-body'), svg = $('panel-usage-chart');
   if (!body || !svg) return;
-  if (!usage) { svg.dataset.renderKey = ''; return; }
+  if (!usage) { if (svg.dataset.renderKey) svg.dataset.renderKey = ''; return; }
   const today = typeof usage.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(usage.today) ? usage.today : new Date().toISOString().slice(0, 10);
   const dayMap = new Map();
   for (const day of usage.days || []) {

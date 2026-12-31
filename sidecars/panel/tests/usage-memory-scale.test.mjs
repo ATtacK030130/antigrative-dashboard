@@ -247,7 +247,7 @@ test('MetricsStore LRU cap, TrajectoryReader cache cap, and DesktopUsage memory 
   assert.equal(tracker.status,'syncing');
 });
 
-test('legacy schema v1 usage index upgrades in-place to v3 without unlinking open SQLite file',async t=>{
+test('legacy schema v1 usage index upgrades in-place to v4 without unlinking open SQLite file',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'ag-usage-schema-v1-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const ledger=new UsageLedger(dir);
@@ -265,7 +265,7 @@ test('legacy schema v1 usage index upgrades in-place to v3 without unlinking ope
     const fresh=await new UsageLedger(dir).summary(acctA,Date.parse('2026-10-30T09:00:00Z'));
     assert.equal(fresh.requests,1);
     assert.equal(fresh.totalTokens,600);
-    assert.equal(reader.prepare("SELECT value FROM index_meta WHERE key='schema_version'").get()?.value,'3');
+    assert.equal(reader.prepare("SELECT value FROM index_meta WHERE key='schema_version'").get()?.value,'4');
   }finally{
     try{reader.close();}catch{}
   }

@@ -59,7 +59,7 @@ try {
   await host.locator('[data-card=context]').click();assert.equal(await host.locator('#card-language-zh').getAttribute('aria-pressed'),'true');
   const panel=await context.newPage();panel.on('pageerror',error=>errors.push(error.message));await panel.goto(server.url+'/');
   await panel.waitForFunction(()=>document.documentElement.lang==='zh-CN');
-  await panel.locator('#language-toggle').click();await panel.locator('[data-language-menu] [data-language="en"]').click();
+  await panel.locator('#language-toggle').click();await panel.locator('body > [data-language-menu] [data-language="en"]').click();
   await page.waitForFunction(()=>document.getElementById('ag-pulse-status-bar')?.lang==='en');
   assert.equal((await server.store.get()).language,'en');
   await context.close();await server.close();server=await serve();context=await browser.newContext();page=await context.newPage();
@@ -79,7 +79,7 @@ try {
   await context.close();await server.close();server=await serve();context=await browser.newContext();page=await context.newPage();await page.goto(server.url+'/');
   await page.waitForFunction(()=>document.documentElement.lang==='zh-CN');
   assert.equal(await page.locator('#language-toggle').textContent(),'中');assert.deepEqual(errors,[]);
-  await page.locator('#language-toggle').click();await page.locator('[data-language-menu] [data-language="zh-TW"]').click();
+  await page.locator('#language-toggle').click();await page.locator('body > [data-language-menu] [data-language="zh-TW"]').click();
   await page.waitForFunction(()=>document.documentElement.lang==='zh-TW');
   await context.close();await server.close();server=await serve();context=await browser.newContext();page=await context.newPage();
   await page.goto(server.url+'/toolbar-preview');host=page.locator('#ag-pulse-status-bar');

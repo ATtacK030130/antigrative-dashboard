@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,writeFile,rm,stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
-import {UsageLedger,LOCAL_SCOPE} from '../usage.mjs';
+import {UsageLedger,LOCAL_SCOPE,CLI_SCOPE} from '../usage.mjs';
 import {INDEX_FILENAME} from '../usage-index.mjs';
 
 const hash=s=>createHash('sha256').update(String(s)).digest('hex');
@@ -57,6 +57,30 @@ test('interactive ownership and summaries share one worker without using main-th
   assert.deepEqual(after,{accountRows:[],localRows:[]},'reused workers must discover external changes');
   assert.equal(prepared.mock.callCount(),0);
   assert.equal(workers.length,1);
+});
+
+test('new local days retire old reports without evicting warm same-day scopes',async t=>{
+  const {ledger,write}=await fixture(t);
+  await write(account,1,[row(1)]);
+  await write(CLI_SCOPE,2,[row(2)]);
+  // Cross midnight in the ledger's timezone while still on the same UTC day.
+  const midnight=Date.parse('2026-10-30T16:00:00Z');
+  for(const at of [midnight-1,midnight,midnight+86400000]){
+    const summaries=new Map();
+    for(const scope of [account,'all',CLI_SCOPE]){
+      const value=await ledger.summary(scope,at,{maxWaitMs:5000});
+      assert.equal(value.totalTokens,scope==='all'?120:60);
+      assert.equal(value.todayTokens,at<midnight?value.totalTokens:0);
+      summaries.set(scope,value);
+    }
+    assert.equal(ledger.caches.size,summaries.size);
+    for(const [scope,value] of summaries)assert.equal(await ledger.summary(scope,at),value);
+  }
+  // A late publication or clock rollback must not displace a newer report.
+  const current=await ledger.summary(account,midnight+86400000);
+  const earlier=await ledger.summary(account,midnight-1,{maxWaitMs:5000});
+  assert.equal(earlier.todayTokens,60);
+  assert.equal(await ledger.summary(account,midnight+86400000),current);
 });
 
 test('interactive waits are bounded before discovery and never join another scope’s job',async t=>{
