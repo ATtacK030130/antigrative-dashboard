@@ -123,7 +123,7 @@ try {
       };
       const chooseLanguage=async language=>{
         if(inline){await scope.locator('[data-card=context]').click();await scope.locator(`[data-language-choice="${language}"]`).click();}
-        else {await scope.locator('#language-toggle').click();await page.locator(`[data-language-menu] [data-language="${language}"]`).click();}
+        else {await scope.locator('#language-toggle').click();await page.locator(`body > [data-language-menu] [data-language="${language}"]`).click();}
         await expectText('task-subagents-label',language==='en'?'Subagents (2)':'子代理（2）');
         await openCache();
       };

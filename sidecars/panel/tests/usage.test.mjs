@@ -62,11 +62,18 @@ test('MetricsStore forwards authenticated raw records and preserves live speed o
 test('IDE usage keeps a separate ledger and source across collector restarts',async t=>{
  const desktop=await fixture(t),ide=new UsageLedger(join(desktop.directory,'ide'),{source:'ide-local'});
  const store={identity:account,epoch:1,listConversations:async()=>[{id,modifiedAt:'one',status:'DONE'}],client:{trajectory:async()=>raw()}};
- const tracker=new DesktopUsage(store,ide);await tracker.sync();assert.equal((await tracker.snapshot({scope:'local'})).source,'ide-local');assert.equal((await tracker.snapshot({scope:'local'})).totalTokens,1100);
- assert.equal((await desktop.summary('all')).totalTokens,0);
- const restarted=new DesktopUsage(store,new UsageLedger(ide.directory,{source:'ide-local'}));
- t.after(async()=>{tracker.dispose();restarted.dispose();await Promise.allSettled([ide._indexQueue,restarted.ledger._indexQueue]);});
- await restarted.sync();assert.equal((await restarted.snapshot({scope:'local'})).totalTokens,1100);assert.equal((await restarted.snapshot({scope:'local'})).requests,1);
+ const tracker=new DesktopUsage(store,ide);
+ let restarted;
+ try{
+  await tracker.sync();assert.equal((await tracker.snapshot({scope:'local'})).source,'ide-local');assert.equal((await tracker.snapshot({scope:'local'})).totalTokens,1100);
+  assert.equal((await desktop.summary('all')).totalTokens,0);
+  restarted=new DesktopUsage(store,new UsageLedger(ide.directory,{source:'ide-local'}));
+  await restarted.sync();assert.equal((await restarted.snapshot({scope:'local'})).totalTokens,1100);assert.equal((await restarted.snapshot({scope:'local'})).requests,1);
+ }finally{
+  // Drain speculative summaries before fixture(t)'s earlier after hook removes the SQLite files.
+  tracker.dispose();restarted?.dispose();
+  await Promise.allSettled([ide._indexQueue,restarted?.ledger._indexQueue]);
+ }
 });
 test('all-local scope aggregates across accounts + unauthenticated sessions, reconciles legacy duplicates, and computes active quota-window reference',async t=>{
   const ledger=await fixture(t),acctB=scope('account B'),cid3='33333333-3333-3333-3333-333333333333',cidDup='77777777-7777-7777-7777-777777777777';

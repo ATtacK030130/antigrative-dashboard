@@ -890,8 +890,13 @@ test('font sync, scope switching and quota window reference render end-to-end in
   stressModels = false;
   await cdp.command('Emulation.clearDeviceMetricsOverride');
 
-  // Zero idle DOM mutations over 1s
+  // The chart can render before the manual refresh indicator finishes.
+  // Its transition back to idle is not a steady-state polling mutation.
   await new Promise(r => setTimeout(r, 300));
+  await waitUntil(`() => {
+    const spinner = document.getElementById('ag-pulse-status-bar').shadowRoot.getElementById('quota-spinner');
+    return spinner.hidden && spinner.getAttribute('aria-busy') === 'false';
+  }`, 'manual quota refresh settled before idle observation');
   await evalJs(`() => {
     window.__pulseMutations = 0;
     const sr = document.getElementById('ag-pulse-status-bar').shadowRoot;
