@@ -332,7 +332,19 @@ test('font sync, scope switching and quota window reference render end-to-end in
       const limited = state();
       dashboard.update(complete);
       const ready = state();
-      return { pending, limited, ready };
+      const detailCounts = () => ['#mono-chart svg', '#legend button', '#table-body tr']
+        .map(selector => view.querySelectorAll(selector).length);
+      const details = detailCounts();
+      view.getElementById('overview-tab').click();
+      const heatCount = () => view.querySelectorAll('#heat button').length;
+      const heat = heatCount();
+      dashboard.close();
+      dashboard.update({ ...complete, requests: 11 }); // Late poll after close
+      const closed = [heatCount(), ...detailCounts()];
+      dashboard.open(complete, host);
+      const heatRestored = heatCount();
+      view.getElementById('details-tab').click();
+      return { pending, limited, ready, heat, details, closed, heatRestored, restored: detailCounts() };
     } finally { dashboard.dispose(); host.remove(); }
   }`);
   assert.match(usageStates.pending.notice, /正在汇总/);
@@ -346,6 +358,10 @@ test('font sync, scope switching and quota window reference render end-to-end in
   assert.equal(usageStates.ready.notice, '');
   assert.equal(usageStates.ready.chartsHidden, false);
   assert.match(usageStates.ready.cards[4], /^\$/);
+  assert.ok(usageStates.heat > 0 && usageStates.details.every(count => count > 0));
+  assert.deepEqual(usageStates.closed, [0, 0, 0, 0], 'Closing releases both charts even if a poll arrives later');
+  assert.equal(usageStates.heatRestored, usageStates.heat, 'Reopening preserves the selected tab');
+  assert.deepEqual(usageStates.restored, usageStates.details);
 
   // 1. Font sync across inline widget, usage dialog, and update dialog
   await evalJs(`() => { document.documentElement.style.setProperty('--ui-font-family', '"Georgia"'); }`);

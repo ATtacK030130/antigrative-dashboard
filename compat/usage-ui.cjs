@@ -715,7 +715,14 @@ module.exports = function createUsageDashboard({root,language,setMarkup,pricing=
   function conceal(){
     if(dialog.matches(':popover-open'))dialog.hidePopover();dialog.removeAttribute('open');
   }
-  function close(){languagePicker.close(false);closeYear(false);clearHover();conceal();opener?.focus({preventScroll:true});}
+  function close(){
+    languagePicker.close(false);closeYear(false);clearHover();conceal();
+    // open() renders from the current snapshot. Release both tabs' generated
+    // nodes, bucket listeners and serialized key, keeping filters and scope cache.
+    for(const id of ['heat','months','weekdays','mono-chart','legend','table-body','tip'])$(id).replaceChildren();
+    monoBuckets=[];monoGeo=null;lastKey='';
+    opener?.focus({preventScroll:true});
+  }
   $('close').addEventListener('click',close);dialog.addEventListener('cancel',event=>{event.preventDefault();close();});dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)close();}});
   const weeklyQuotaSig=data=>{const qw=data?.quotaWindows;if(!qw||typeof qw!=='object')return '';return Object.entries(qw).filter(([k])=>k.endsWith(':weekly')).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>`${k}:${Math.round(v?.estimatedFullTokens||0)}:${Math.round((v?.estimatedFullUsd||0)*100)}:${Math.round((v?.observedCostUsd||0)*100)}:${Math.round((v?.usedFraction||0)*100)}`).join('|');};
   const contentKey=data=>JSON.stringify([{...data,updatedAt:undefined,quotaWindows:undefined,accountQuotaWindows:undefined,activeAccountKey:undefined,status:undefined,summaryStale:undefined},weeklyQuotaSig(data),language.language,themeSignature(),typeof onScope==='function',pendingScope,scopeLoading]);
