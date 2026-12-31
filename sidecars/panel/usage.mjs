@@ -472,10 +472,12 @@ export class UsageLedger{
     return this.enqueue(file,()=>this.mergeDisk(scope,id,input,options)).finally(()=>{this.diskWrites--;this.endUsageWrite(scope);});
   }
   storeSummaryCache(cacheKey,entry){
-    const tag=entry?.tag;
+    const tag=entry?.tag,today=entry?.value?.today;
     if(tag){
       for(const [k,existing]of this.caches){
-        if(k!==cacheKey&&existing?.tag===tag)this.caches.delete(k);
+        // Both exact and fallback keys include the ledger's local YYYY-MM-DD.
+        // A late result from yesterday must not evict a newer day's reports.
+        if(k!==cacheKey&&(existing?.tag===tag||existing?.value?.today<today))this.caches.delete(k);
       }
     }
     this._cache=entry;
