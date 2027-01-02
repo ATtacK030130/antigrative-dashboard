@@ -581,6 +581,26 @@ class LaunchConfigTests(unittest.TestCase):
             desktop_matches = [p for p in dedup_roots if str(p).rstrip('\\/').casefold() == str(home / 'Desktop').casefold()]
             self.assertEqual(len(desktop_matches), 1)
 
+    def test_non_loopback_debug_address_is_never_paired_with_debug_port(self):
+        merged, added = lc.merge_debug_arguments('--remote-debugging-address=0.0.0.0')
+        self.assertEqual(added, [])
+        self.assertEqual(merged, '--remote-debugging-address=0.0.0.0')
+        self.assertEqual(lc.has_debug_flags('--remote-debugging-port=0 --remote-debugging-address=0.0.0.0'), (True, False))
+        self.assertEqual(lc.has_debug_flags('-- --remote-debugging-port=0 --remote-debugging-address=127.0.0.1'), (False, False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / 'home'
+            local = home / '.local' / 'share'
+            user_file = local / 'applications' / 'antigravity.desktop'
+            user_file.parent.mkdir(parents=True, exist_ok=True)
+            # Missing --remote-debugging-address must not be considered safely configured.
+            user_file.write_text('[Desktop Entry]\nExec=/opt/Antigravity/antigravity --remote-debugging-port=9222 %U\n', encoding='utf-8')
+            self.assertFalse(lc.inspect_desktop_launch(platform='linux', home=home, local=local, env={})['configured'])
+            # Non-loopback address in Exec must not get --remote-debugging-port added.
+            non_loopback = '[Desktop Entry]\nExec=/opt/Antigravity/antigravity --remote-debugging-address=0.0.0.0 %U\n'
+            self.assertNotIn('--remote-debugging-port', lc.merge_desktop_entry(non_loopback))
+
 
 if __name__ == '__main__':
     unittest.main()

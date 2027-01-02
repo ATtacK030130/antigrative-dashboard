@@ -13,7 +13,7 @@ export async function ideTargets(profile){
   const text=await readFile(join(profile,'DevToolsActivePort'),'utf8');
   const port=Number(text.split(/\r?\n/)[0]);
   if(text.length>1024||!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid IDE renderer port');
-  const res=await fetch(`http://127.0.0.1:${port}/json/list`,{signal:AbortSignal.timeout(2000)});
+  const res=await fetch(`http://127.0.0.1:${port}/json/list`,{redirect:'error',signal:AbortSignal.timeout(2000)});
   const body=await res.text();if(!res.ok||body.length>1048576)throw Error('IDE renderer discovery failed');
   const targets=JSON.parse(body);if(!Array.isArray(targets)||targets.length>128)throw Error('Invalid IDE renderer targets');
   const workbenches=targets.filter(t=>validIdeTarget(t,port));

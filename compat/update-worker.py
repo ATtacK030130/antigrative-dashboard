@@ -404,6 +404,7 @@ def stage_archive(archive, stage, expected_version):
         if len(entries) > 8192 or sum(e.file_size for e in entries) > MAX_EXPANDED:
             raise ValueError('Expanded archive exceeds budget')
         seen = set()
+        total_written = 0
         for entry in entries:
             name = entry.orig_filename
             parts = PurePosixPath(name).parts
@@ -423,7 +424,7 @@ def stage_archive(archive, stage, expected_version):
             relative = parts[1:]
             if not relative or relative[0] not in RUNTIME or entry.is_dir():
                 continue
-            if any(part in PRIVATE for part in relative):
+            if any(part.lower() in PRIVATE for part in relative):
                 raise ValueError('Package must not contain private runtime data')
             target = stage.joinpath(*relative)
             parent_anchor.check(); stage_anchor.check()
@@ -431,8 +432,17 @@ def stage_archive(archive, stage, expected_version):
                 raise ValueError('Archive path escaped staging')
             target.parent.mkdir(parents=True, exist_ok=True)
             check_file_targets(stage, [PurePosixPath(*relative).as_posix()])
+            entry_written = 0
             with bundle.open(entry) as incoming, target.open('wb') as outgoing:
-                shutil.copyfileobj(incoming, outgoing, length=65536)
+                while True:
+                    chunk = incoming.read(65536)
+                    if not chunk:
+                        break
+                    entry_written += len(chunk)
+                    total_written += len(chunk)
+                    if total_written > MAX_EXPANDED or entry_written > entry.file_size:
+                        raise ValueError('Expanded archive exceeds budget')
+                    outgoing.write(chunk)
     manifest = json.loads((stage / 'plugin.json').read_text(encoding='utf-8-sig'))
     if manifest.get('name') != 'antigravity-pulse' or manifest.get('version') != expected_version:
         raise ValueError('Package manifest mismatch')
@@ -738,7 +748,7 @@ def install_staged(stage, target, backup, current, expected, fault=None, progres
         if old.is_dir():
             for directory, dirs, _ in os.walk(old):
                 for item in list(dirs):
-                    if item in PRIVATE:
+                    if item.lower() in PRIVATE:
                         p = Path(directory) / item
                         shutil.copytree(p, stage / p.relative_to(target), dirs_exist_ok=True)
                         dirs.remove(item)

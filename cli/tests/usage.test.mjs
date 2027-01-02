@@ -387,3 +387,28 @@ test('unknown models and ambiguous short model aliases yield null estimatedCost'
   assert.equal(report.ranges.today.modelStats['Carbon'].estimatedCost, null);
   assert.ok(report.ranges.today.modelStats['Gemini 4 Carbon'].estimatedCost > 0);
 });
+
+test('renderReport sanitizes persisted ledger escape sequences and handles prototype quota IDs safely', () => {
+  const now = Date.parse('2026-11-23T12:00:00');
+  const rec = simulate([
+    [0, payload('idle', 0, 0)],
+    [1000, payload('idle', 1000, 100, usage(1000, 100, 0), { model: { display_name: 'CleanModel' } })],
+  ], now - 5000);
+  // Simulate tampered persisted ledger fields with OSC/CSI escapes and prototype quota ID.
+  rec.model = 'Evil\x1b]52;c;AAAA\x07Model\x1b[31m';
+  const day = Object.keys(rec.days)[0];
+  rec.days[day].models = { 'Bad\x1b]8;;https://evil.test\x07Link': { input: 400, output: 100 } };
+  rec.quotas = {
+    savedAt: now - 1000,
+    items: [
+      { id: 'toString', remaining: 50, disabled: false },
+      { id: 'custom\x1b[2Jbucket', remaining: 80, disabled: false },
+    ],
+  };
+  const report = buildReport({ records: [rec], current: rec, isCurrent: true, now });
+  const text = renderReport(report, { language: 'en', color: false });
+  assert.equal(text.includes('\x1b'), false, 'output must not contain raw escape sequences');
+  assert.ok(text.includes('EvilModel'));
+  assert.ok(text.includes('BadLink'));
+  assert.ok(text.includes('custombucket'));
+});

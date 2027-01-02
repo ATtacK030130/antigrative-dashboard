@@ -87,6 +87,17 @@ export function connectSocks5({
     const succeed = leftover => {
       if (settled) return;
       settled = true;
+      const onHandoffError = () => { socket?.destroy(); };
+      const detachOnNewListener = event => {
+        if (event === 'error') {
+          socket?.removeListener('error', onHandoffError);
+          socket?.removeListener('newListener', detachOnNewListener);
+        }
+      };
+      if (socket) {
+        socket.on('error', onHandoffError);
+        socket.on('newListener', detachOnNewListener);
+      }
       cleanupListeners();
       if (leftover && leftover.length > 0) {
         socket.unshift(leftover);
@@ -143,8 +154,9 @@ export function connectSocks5({
         if (needed === null || buffer.length < needed) return;
         const ver = buffer[0];
         const rep = buffer[1];
-        if (ver !== 0x05) {
-          fail(Object.assign(new Error('Invalid SOCKS5 connect reply version'), { code: 'SOCKS5_PROTOCOL_ERROR' }));
+        const rsv = buffer[2];
+        if (ver !== 0x05 || rsv !== 0x00) {
+          fail(Object.assign(new Error('Invalid SOCKS5 connect reply header'), { code: 'SOCKS5_PROTOCOL_ERROR' }));
           return;
         }
         if (rep !== 0x00) {

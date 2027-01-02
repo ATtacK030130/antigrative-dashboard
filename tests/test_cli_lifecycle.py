@@ -274,6 +274,17 @@ class CliLifecycleTests(unittest.TestCase):
         with self.assertRaises(RuntimeError): cli.install(ROOT, self.home)
         self.assertFalse(self.settings.exists())
 
+    def test_windows_shim_rejects_delayed_expansion_bang_and_regular_checks_parent_symlinks(self):
+        self.assertIsNone(cli.windows_shim('C:\\a!b\\node.exe', PureWindowsPath('C:\\x'), 'hook.mjs'))
+        if os.name != 'nt':
+            target_dir = self.home / 'outside'
+            target_dir.mkdir()
+            config_parent = self.home / '.gemini'
+            config_parent.mkdir()
+            (config_parent / 'config').symlink_to(target_dir)
+            with self.assertRaises(RuntimeError):
+                cli.regular(cli.hooks_path(self.home))
+
 
 if __name__ == '__main__':
     unittest.main()
